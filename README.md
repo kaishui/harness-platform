@@ -14,6 +14,22 @@
 - [docs/usage.md](docs/usage.md)：使用说明（启动、API 示例、.http 运行、新增插件/接口步骤、排障）
 - [backend/http/README.md](backend/http/README.md)：`.http` 契约规范与运行方式
 
+## Agent Chain：deepagents → LangGraph → LangChain → ACP → OpenCode
+
+在「一切皆插件」之上，用五个插件承接一条真实的 LLM 智能体链路，每个环节都是可独立装卸的插件，最后落到真实 DeepSeek 调用：
+
+| 层 | 插件名 | 服务名 | 说明 |
+| --- | --- | --- | --- |
+| LangChain | `deepseek` | `deepseek` | 用 `@langchain/openai` 的 `ChatOpenAI` 指向 DeepSeek 端点，实现可注入的 `LlmService` |
+| LangGraph | `langgraph` | `agentGraph` | 把 `StateGraph` 封装为 `compile -> invoke` 的状态机服务 |
+| deepagents | `deepagents` | `deepagents` | 注入 `agentGraph` + `deepseek`，编排「思考 → 工具调用 → 反思」循环 |
+| ACP | `acp` | `acp` | Agent Client Protocol 适配：把编排结果序列化为 ACP 帧（message/tool_call/tool_result/final） |
+| OpenCode | `executor-opencode` | （executor `opencode`） | 真实调用 `opencode run` CLI，走 DeepSeek 模型，解析 JSON 事件流返回文本 |
+
+关键差异：DeepSeek 官方 API 模型名是 `deepseek-chat`（LangChain 通道），而 opencode 内置 provider 的模型名是 `deepseek-flash` / `deepseek-v4-pro`（OpenCode 通道）。两个命名空间由 `.env` 的 `DEEPSEEK_MODEL` 与 `OPENCODE_DEEPSEEK_MODEL` 分别控制。
+
+配置：把 `.env.example` 复制为 `.env`，填入 `DEEPSEEK_API_KEY`（或 opencode 惯例的 `deepseek_auth_token`）。有 key 时 `pnpm test` 会真实调用 DeepSeek 跑通整条链（无 key 时对应用例跳过）。
+
 ## 目录结构
 
 ```
@@ -26,6 +42,11 @@ src/
   executors/http.ts       http_request 执行器插件（fetch）
   executors/llm.ts        llm_call 执行器插件 + 可注入的 mock LLM 服务（服务名 llm）
   executors/shell.ts      shell 执行器插件（child_process.execFile）
+  executors/opencode.ts   opencode 执行器插件（真实调用 opencode run + DeepSeek）
+  llm/deepseek.ts         DeepSeek LLM 服务插件（LangChain 通道，服务名 deepseek）
+  agent/langgraph.ts      LangGraph 状态机插件（服务名 agentGraph）
+  agent/deepagents.ts     deepagents 编排插件（服务名 deepagents）
+  agent/acp.ts            ACP 协议适配插件（服务名 acp）
   workflow/types.ts       Workflow DAG / 运行结果 / WorkflowEngineService 契约
   workflow/engine.ts      WorkflowEngine 插件（服务名 workflow，inject executorRegistry）
   backend/errors.ts       统一错误体与 ApiError
@@ -35,7 +56,7 @@ src/
 web/                      Vite + React 前端（Executor 列表、Workflow 编辑器、运行结果）
 backend/http/            每个 backend 接口一个独立 .http 契约文件
 scripts/                  check-http-contracts / demo / dev
-tests/                    vitest：kernel、executor、workflow、http-contract、backend
+tests/                    vitest：kernel、executor、workflow、http-contract、backend、agent-chain
 ```
 
 ## 核心语义
