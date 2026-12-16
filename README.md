@@ -8,6 +8,12 @@
 - Backend：Node 原生 `http`，JSON 遵循 lowerCamelCase，错误体统一 `{"error":{"code":"...","message":"..."}}`
 - Frontend：Vite + React，开发态由 Vite 代理 `/v1` 到后端，生产态由后端直接托管 `web/dist`
 
+## 文档
+
+- [docs/architecture.md](docs/architecture.md)：架构设计文档（分层、内核语义、生命周期时序、扩展点、测试矩阵）
+- [docs/usage.md](docs/usage.md)：使用说明（启动、API 示例、.http 运行、新增插件/接口步骤、排障）
+- [backend/http/README.md](backend/http/README.md)：`.http` 契约规范与运行方式
+
 ## 目录结构
 
 ```
