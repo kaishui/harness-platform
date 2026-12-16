@@ -1,4 +1,7 @@
+import { readFileSync, statSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { dirname, extname, join, normalize, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { PluginHostImpl } from '../kernel/plugin-host.js';
 import { EXECUTOR_REGISTRY_SERVICE } from '../executor/registry.js';
 import type { ExecutorRegistryService } from '../executor/types.js';
@@ -203,12 +206,42 @@ export function createRoutes(host: PluginHostImpl): RouteDefinition[] {
   ];
 }
 
+const WEB_DIST = resolve(dirname(fileURLToPath(import.meta.url)), '../../../web/dist');
+const MIME: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.ico': 'image/x-icon',
+};
+
+/** Serve the built SPA (web/dist) for non-API GET requests; returns false when no file matches. */
+function serveStatic(baseDir: string, pathname: string, res: ServerResponse): boolean {
+  if (!statSync(join(baseDir, 'index.html'), { throwIfNoEntry: false })) return false;
+  const relative = normalize(decodeURIComponent(pathname)).replace(/^([/\\])+/, '');
+  const candidate = resolve(join(baseDir, relative === '' ? 'index.html' : relative));
+  if (!candidate.startsWith(baseDir + sep) && candidate !== baseDir) return false;
+  const file = statSync(candidate, { throwIfNoEntry: false })?.isFile() ? candidate : join(baseDir, 'index.html');
+  const stat = statSync(file, { throwIfNoEntry: false });
+  if (!stat?.isFile()) return false;
+  const body = readFileSync(file);
+  res.writeHead(200, {
+    'content-type': MIME[extname(file)] ?? 'application/octet-stream',
+    'content-length': body.length,
+    'cache-control': extname(file) === '.html' ? 'no-store' : 'public, max-age=3600',
+  });
+  res.end(body);
+  return true;
+}
+
 /** Minimal Node HTTP surface around the route table. */
 export class BackendServer {
   private readonly routes: RouteDefinition[];
   private readonly compiled: Array<{ method: string; regex: RegExp; keys: string[]; handler: RouteHandler }>;
 
-  constructor(private readonly host: PluginHostImpl) {
+  constructor(private readonly host: PluginHostImpl, private readonly staticDir = WEB_DIST) {
     this.routes = createRoutes(host);
     this.compiled = this.routes.map((route) => ({
       method: route.method,
@@ -231,6 +264,10 @@ export class BackendServer {
         const pathExists = this.compiled.some((route) => route.regex.test(url.pathname));
         if (pathExists) {
           throw new ApiError(405, 'METHOD_NOT_ALLOWED', `method ${method} is not allowed on ${url.pathname}`);
+        }
+        // Static SPA: GET/HEAD requests that are not API calls fall back to web/dist.
+        if ((method === 'GET' || method === 'HEAD') && !url.pathname.startsWith('/v1/')) {
+          if (serveStatic(this.staticDir, url.pathname, res)) return;
         }
         throw NOT_FOUND(`no route for ${method} ${url.pathname}`);
       }

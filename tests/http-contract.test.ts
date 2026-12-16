@@ -23,6 +23,16 @@ function walk(dir: string): string[] {
   return out;
 }
 
+function walkSource(dir: string): string[] {
+  const out: string[] = [];
+  for (const entry of readdirSync(dir)) {
+    const full = join(dir, entry);
+    if (statSync(full).isDirectory()) out.push(...walkSource(full));
+    else if (/\.(ts|tsx|js|mjs)$/.test(full)) out.push(full);
+  }
+  return out;
+}
+
 function routes(): Array<{ method: string; path: string }> {
   const list: Array<{ method: string; path: string }> = [];
   const pattern = /method:\s*'(GET|POST|PATCH|DELETE)',\s*\n\s*path:\s*'([^']+)'/g;
@@ -34,6 +44,21 @@ function routes(): Array<{ method: string; path: string }> {
 }
 
 describe('backend contracts', () => {
+  it('does not reference any external plugin framework (Cordis) in dependencies or imports', () => {
+    const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as {
+      dependencies?: Record<string, string>;
+      devDependencies?: Record<string, string>;
+    };
+    const deps = Object.keys({ ...pkg.dependencies, ...pkg.devDependencies });
+    expect(deps.filter((name) => /cordis/i.test(name))).toEqual([]);
+    for (const dir of ['src', 'tests', 'web/src']) {
+      for (const file of walkSource(join(root, dir))) {
+        const text = readFileSync(file, 'utf8');
+        expect(text, `${file} must not import cordis`).not.toMatch(/@deepseek-ai\/cordis|from\s+['"]cordis['"]|require\(['"]cordis['"]\)/i);
+      }
+    }
+  });
+
   it('every backend route has a dedicated .http file', () => {
     const all = routes();
     expect(all.length).toBeGreaterThanOrEqual(3);

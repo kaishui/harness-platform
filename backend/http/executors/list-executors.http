@@ -10,7 +10,7 @@ Accept: application/json
 # Expected-Status: 200
 # Expected-Body: {"executors":[{"type":"http_request","failureContract":{"retryable":true,"maxRetries":2,"timeoutMs":10000}}]}
 
-### Case: error - invalid query parameter - 400
+### Case: error - invalid pageSize - 400
 # @name listExecutorsInvalidPageSize
 GET {{baseUrl}}/v1/executors?pageSize=abc
 Authorization: Bearer {{token}}

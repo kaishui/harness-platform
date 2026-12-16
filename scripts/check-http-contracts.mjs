@@ -21,7 +21,10 @@ function extractRoutes() {
   return routes;
 }
 
-/** Route -> expected contract file path (kebab-case, method-action naming). */
+/**
+ * Route -> contract file mapping. Every backend endpoint must be listed here
+ * and have a dedicated file named `<method>-<action>.http` (kebab-case).
+ */
 const ROUTE_FILES = {
   'GET /v1/executors': 'backend/http/executors/list-executors.http',
   'POST /v1/workflows/run': 'backend/http/workflows/run-workflow.http',
@@ -36,6 +39,18 @@ function walkHttpFiles(dir) {
     else if (full.endsWith('.http')) out.push(full);
   }
   return out;
+}
+
+function collectKeys(value, keys = []) {
+  if (Array.isArray(value)) {
+    for (const item of value) collectKeys(item, keys);
+  } else if (value && typeof value === 'object') {
+    for (const [key, item] of Object.entries(value)) {
+      keys.push(key);
+      collectKeys(item, keys);
+    }
+  }
+  return keys;
 }
 
 const routes = extractRoutes();
@@ -66,18 +81,6 @@ const secretPatterns = [
   /(?:api[_-]?token|password|secret)\s*[=:]\s*(?!\{\{|<)[^\s"']{6,}/i,
 ];
 
-function collectKeys(value, keys = []) {
-  if (Array.isArray(value)) {
-    for (const item of value) collectKeys(item, keys);
-  } else if (value && typeof value === 'object') {
-    for (const [key, item] of Object.entries(value)) {
-      keys.push(key);
-      collectKeys(item, keys);
-    }
-  }
-  return keys;
-}
-
 for (const full of walkHttpFiles(httpDir)) {
   const rel = relative(root, full);
   const text = readFileSync(full, 'utf8');
@@ -93,7 +96,7 @@ for (const full of walkHttpFiles(httpDir)) {
   if (named !== cases) failures.push(`${rel}: every case needs "# @name" (${cases} cases, ${named} names)`);
   const statusChecks = (text.match(/^# Expected-Status: \d{3}$/gm) ?? []).length;
   if (statusChecks < cases) failures.push(`${rel}: every case needs "# Expected-Status: <code>"`);
-  const bodyChecks = (text.match(/^# Expected-Body: .+/gm) ?? []).length;
+  const bodyChecks = (text.match(/^# Expected-Body: .+$/gm) ?? []).length;
   if (bodyChecks < cases) failures.push(`${rel}: every case needs "# Expected-Body: <json>"`);
   for (const pattern of secretPatterns) {
     if (pattern.test(text)) failures.push(`${rel}: possible hardcoded secret (${pattern})`);
@@ -104,11 +107,9 @@ for (const full of walkHttpFiles(httpDir)) {
   if (!/@token = \{\{\$dotenv API_TOKEN\}\}/.test(text)) {
     failures.push(`${rel}: missing "@token = {{$dotenv API_TOKEN}}"`);
   }
-  // Every request must carry an Authorization header and Accept: application/json.
-  const requests = cases;
   const authHeaders = (text.match(/^Authorization: Bearer \{\{token\}\}$/gm) ?? []).length;
-  if (authHeaders < requests) failures.push(`${rel}: every request needs "Authorization: Bearer {{token}}"`);
-  // Expected-Body JSON must parse and use lowerCamelCase keys.
+  if (authHeaders < cases) failures.push(`${rel}: every request needs "Authorization: Bearer {{token}}"`);
+
   for (const match of text.matchAll(/^# Expected-Body:\s*(\{.*\})\s*$/gm)) {
     let parsed;
     try {
@@ -123,7 +124,7 @@ for (const full of walkHttpFiles(httpDir)) {
       }
     }
   }
-  // Write requests must declare Content-Type and a JSON body.
+
   for (const block of text.split(/^### /m).slice(1)) {
     const header = block.split('\n')[0] ?? '';
     if (!/^Case: normal - /.test(header)) continue;
@@ -143,10 +144,14 @@ for (const full of walkHttpFiles(httpDir)) {
       failures.push(`${rel}: write request body is not valid JSON`);
     }
   }
-  // Every write endpoint must include a 400 validation error case.
+
   const hasWrite = /^(POST|PATCH|PUT|DELETE)\b/m.test(text);
   if (hasWrite && !/^# Expected-Status: 400$/m.test(text)) {
     failures.push(`${rel}: write endpoint needs a 400 validation error case`);
+  }
+  // A read endpoint backed by :id must cover 404.
+  if (/:id/.test(expectedFiles.get(full)?.path ?? '') && !/^# Expected-Status: 404$/m.test(text)) {
+    failures.push(`${rel}: resource read endpoint needs a 404 error case`);
   }
 }
 
