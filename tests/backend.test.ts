@@ -35,9 +35,11 @@ describe('backend endpoints', () => {
     const { status, json } = await call('GET', '/v1/executors');
     expect(status).toBe(200);
     expect(json.executors.map((entry: { type: string }) => entry.type).sort()).toEqual([
+      'compose_article',
       'http_request',
       'llm_call',
       'shell',
+      'write_file',
     ]);
     expect(json.executors[0].failureContract).toMatchObject({ retryable: expect.any(Boolean) });
   });

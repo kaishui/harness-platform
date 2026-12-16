@@ -8,6 +8,7 @@
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p web/tsconfig.json --noEmit",
     "demo": "node scripts/demo.mjs",
+    "demo:article": "node scripts/demo-article.mjs",
     "test": "vitest run",
     "check:http": "node scripts/check-http-contracts.mjs",
     "start": "node dist/src/backend/server.js",

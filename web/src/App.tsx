@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api, ApiError, type ExecutorInfo, type NodeRunResult, type WorkflowRun } from './api';
-import { SAMPLE_PARALLEL, SAMPLE_WORKFLOW } from './samples';
+import { SAMPLE_ARTICLE, SAMPLE_PARALLEL, SAMPLE_WORKFLOW } from './samples';
 
 const STATUS_LABEL: Record<string, string> = {
   succeeded: '成功',
@@ -106,6 +106,7 @@ export default function App(): JSX.Element {
             <div className="actions">
               <button type="button" onClick={() => setSource(JSON.stringify(SAMPLE_WORKFLOW, null, 2))}>SAMPLE_WORKFLOW</button>
               <button type="button" onClick={() => setSource(JSON.stringify(SAMPLE_PARALLEL, null, 2))}>SAMPLE_PARALLEL</button>
+              <button type="button" onClick={() => setSource(JSON.stringify(SAMPLE_ARTICLE, null, 2))}>写技术入门文章</button>
             </div>
           </div>
           <textarea

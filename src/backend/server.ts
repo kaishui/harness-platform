@@ -4,6 +4,8 @@ import { createExecutorRegistryPlugin } from '../executor/registry.js';
 import { createHttpExecutorPlugin } from '../executors/http.js';
 import { createMockLlm, createMockLlmPlugin, createLlmExecutorPlugin } from '../executors/llm.js';
 import { createShellExecutorPlugin } from '../executors/shell.js';
+import { createComposeArticleExecutorPlugin } from '../executors/compose-article.js';
+import { createWriteFileExecutorPlugin } from '../executors/write-file.js';
 import { createWorkflowEnginePlugin } from '../workflow/engine.js';
 import { BackendServer } from './app.js';
 
@@ -22,6 +24,8 @@ export function createDefaultHost(): PluginHostImpl {
     createMockLlmPlugin(createMockLlm()),
     createLlmExecutorPlugin(),
     createShellExecutorPlugin(),
+    createComposeArticleExecutorPlugin(),
+    createWriteFileExecutorPlugin(),
   ]);
   return host;
 }

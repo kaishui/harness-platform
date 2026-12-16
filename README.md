@@ -42,7 +42,10 @@ src/
   executors/http.ts       http_request 执行器插件（fetch）
   executors/llm.ts        llm_call 执行器插件 + 可注入的 mock LLM 服务（服务名 llm）
   executors/shell.ts      shell 执行器插件（child_process.execFile）
+  executors/compose-article.ts  compose_article 执行器插件（合并分节成文）
+  executors/write-file.ts write_file 执行器插件（落盘）
   executors/opencode.ts   opencode 执行器插件（真实调用 opencode run + DeepSeek）
+  article/workflow.ts     写技术入门文章 Workflow 定义 + demo
   llm/deepseek.ts         DeepSeek LLM 服务插件（LangChain 通道，服务名 deepseek）
   agent/langgraph.ts      LangGraph 状态机插件（服务名 agentGraph）
   agent/deepagents.ts     deepagents 编排插件（服务名 deepagents）
@@ -101,6 +104,30 @@ tests/                    vitest：kernel、executor、workflow、http-contract�
 | `http_request` | `fetch` 发请求，返回 `{ status, body, contentType }`；5xx 抛出以触发重试 | retryable, maxRetries 2, timeout 10s |
 | `llm_call` | 调用可注入的 `llm` 服务（默认 `llm-mock` 插件提供确定性 mock），返回 `{ text, model }` | retryable, maxRetries 1, timeout 30s |
 | `shell` | `child_process.execFile` 执行命令，返回 `{ stdout, stderr, exitCode }` | 不重试, timeout 10s |
+| `compose_article` | 把多个分节（`{ text }`）合并成一篇 markdown 文章（标题 + 分节） | 不重试, timeout 5s |
+| `write_file` | 把字符串或 `{ text }` 内容写入磁盘文件 | 不重试, timeout 5s |
+
+## 写技术入门文章 Workflow
+
+内置一个「写技术入门文章」的多阶段 Workflow（`src/article/workflow.ts`，`buildArticleWorkflow(spec)` 构建），模拟人类写入门教程的流水线：
+
+```
+outline (llm_call 大纲)
+   ↓
+section1 … section5 (llm_call，依赖 outline，同 wave 并发撰写各分节)
+   ↓
+assemble (compose_article，整值引用 nodes.section*.output 合并成文)
+   ↓
+save (write_file，落盘 doc/article.md)
+```
+
+- 通过 `nodes.<id>.output` **整值引用**串起数据流；并行 `section` 节点验证引擎的 wave 调度。
+- 默认示例主题为「UI 入门」（面向零基础新手，step by step 教程），见 `UI_TUTORIAL_SPEC`。
+- 前端 UI 提供「写技术入门文章」按钮，一键加载该 Workflow 并运行。
+
+```bash
+pnpm demo:article   # 命令行直接运行并生成 doc/article.md
+```
 
 ## 快速开始
 
