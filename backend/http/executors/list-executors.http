@@ -1,0 +1,20 @@
+@baseUrl = http://localhost:8080
+@token = {{$dotenv API_TOKEN}}
+
+### Case: normal - list registered executors - 200
+# @name listExecutorsNormal
+GET {{baseUrl}}/v1/executors
+Authorization: Bearer {{token}}
+Accept: application/json
+
+# Expected-Status: 200
+# Expected-Body: {"executors":[{"type":"http_request","failureContract":{"retryable":true,"maxRetries":2,"timeoutMs":10000}}]}
+
+### Case: error - invalid query parameter - 400
+# @name listExecutorsInvalidPageSize
+GET {{baseUrl}}/v1/executors?pageSize=abc
+Authorization: Bearer {{token}}
+Accept: application/json
+
+# Expected-Status: 400
+# Expected-Body: {"error":{"code":"INVALID_ARGUMENT","message":"\"pageSize\" must be a positive integer"}}

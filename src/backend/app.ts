@@ -1,0 +1,254 @@
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { PluginHostImpl } from '../kernel/plugin-host.js';
+import { EXECUTOR_REGISTRY_SERVICE } from '../executor/registry.js';
+import type { ExecutorRegistryService } from '../executor/types.js';
+import { WORKFLOW_SERVICE, type WorkflowDefinition, type WorkflowEngineService } from '../workflow/types.js';
+import { WorkflowValidationError } from '../workflow/engine.js';
+import { ApiError, INVALID_ARGUMENT, NOT_FOUND, errorBody } from './errors.js';
+
+export interface ApiResponse {
+  readonly status: number;
+  readonly body?: unknown;
+}
+
+/** Route table: one entry per backend endpoint, mirrored by a .http contract file. */
+export type RouteHandler = (request: {
+  readonly params: Readonly<Record<string, string>>;
+  readonly query: URLSearchParams;
+  readonly body: unknown;
+}) => ApiResponse | Promise<ApiResponse>;
+
+export interface RouteDefinition {
+  readonly method: 'GET' | 'POST' | 'PATCH' | 'DELETE';
+  readonly path: string;
+  readonly handler: RouteHandler;
+}
+
+const MAX_BODY_BYTES = 1024 * 1024;
+
+async function readBody(req: IncomingMessage): Promise<unknown> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req) {
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as string);
+    size += buffer.length;
+    if (size > MAX_BODY_BYTES) {
+      throw new ApiError(413, 'PAYLOAD_TOO_LARGE', 'request body exceeds 1 MiB');
+    }
+    chunks.push(buffer);
+  }
+  if (chunks.length === 0) return undefined;
+  const text = Buffer.concat(chunks).toString('utf8').trim();
+  if (!text) return undefined;
+  const contentType = (req.headers['content-type'] ?? '').split(';')[0]?.trim().toLowerCase();
+  if (contentType && contentType !== 'application/json') {
+    throw INVALID_ARGUMENT('Content-Type must be application/json');
+  }
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    throw INVALID_ARGUMENT('request body is not valid JSON');
+  }
+}
+
+/** Compile `/v1/workflows/:id` style paths into a matcher. */
+function compilePath(path: string): { regex: RegExp; keys: string[] } {
+  const keys: string[] = [];
+  const source = path
+    .split('/')
+    .map((segment) => {
+      if (segment.startsWith(':')) {
+        keys.push(segment.slice(1));
+        return '([^/]+)';
+      }
+      return segment.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    })
+    .join('/');
+  return { regex: new RegExp(`^${source}$`), keys };
+}
+
+function writeJson(res: ServerResponse, status: number, body: unknown): void {
+  if (body === undefined) {
+    res.writeHead(status);
+    res.end();
+    return;
+  }
+  const payload = JSON.stringify(body);
+  res.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'content-length': Buffer.byteLength(payload),
+    'cache-control': 'no-store',
+  });
+  res.end(payload);
+}
+
+function asObject(value: unknown, what: string): Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw INVALID_ARGUMENT(`${what} must be a JSON object`);
+  }
+  return value as Record<string, unknown>;
+}
+
+function requireString(value: unknown, field: string, maxLength = 200_000): string {
+  if (typeof value !== 'string' || value.trim() === '') {
+    throw INVALID_ARGUMENT(`"${field}" must be a non-empty string`);
+  }
+  if (value.length > maxLength) throw INVALID_ARGUMENT(`"${field}" is too long`);
+  return value;
+}
+
+/** Validate and normalize a workflow definition from the request body. */
+export function parseWorkflowDefinition(body: unknown): WorkflowDefinition {
+  const root = asObject(body, 'request body');
+  const nodesRaw = root.nodes;
+  if (!Array.isArray(nodesRaw) || nodesRaw.length === 0) {
+    throw INVALID_ARGUMENT('"nodes" must be a non-empty array');
+  }
+  const nodes = nodesRaw.map((entry, index) => {
+    const node = asObject(entry, `nodes[${index}]`);
+    const id = requireString(node.id, `nodes[${index}].id`, 128);
+    if (!/^[A-Za-z0-9_-]+$/.test(id)) {
+      throw INVALID_ARGUMENT(`"nodes[${index}].id" must match [A-Za-z0-9_-]+`);
+    }
+    const type = requireString(node.type, `nodes[${index}].type`, 128);
+    const dependsOn = node.depends_on ?? node.dependsOn ?? [];
+    if (!Array.isArray(dependsOn) || dependsOn.some((dep) => typeof dep !== 'string')) {
+      throw INVALID_ARGUMENT(`"nodes[${index}].depends_on" must be an array of node ids`);
+    }
+    const inputs = node.inputs ?? {};
+    asObject(inputs, `nodes[${index}].inputs`);
+    const onFailure = node.onFailure;
+    if (onFailure !== undefined && onFailure !== 'fail' && onFailure !== 'skip') {
+      throw INVALID_ARGUMENT(`"nodes[${index}].onFailure" must be "fail" or "skip"`);
+    }
+    return {
+      id,
+      type,
+      depends_on: dependsOn as string[],
+      inputs: inputs as Record<string, unknown>,
+      ...(onFailure !== undefined ? { onFailure: onFailure as 'fail' | 'skip' } : {}),
+    };
+  });
+  if (root.id !== undefined && typeof root.id !== 'string') {
+    throw INVALID_ARGUMENT('"id" must be a string');
+  }
+  return { ...(typeof root.id === 'string' ? { id: root.id } : {}), nodes };
+}
+
+/** Build the route table from the services currently registered in the host. */
+export function createRoutes(host: PluginHostImpl): RouteDefinition[] {
+  const executors = (): ExecutorRegistryService => {
+    const registry = host.context.tryGet<ExecutorRegistryService>(EXECUTOR_REGISTRY_SERVICE);
+    if (!registry) throw new ApiError(503, 'SERVICE_UNAVAILABLE', 'executorRegistry service is not available');
+    return registry;
+  };
+  const workflows = (): WorkflowEngineService => {
+    const engine = host.context.tryGet<WorkflowEngineService>(WORKFLOW_SERVICE);
+    if (!engine) throw new ApiError(503, 'SERVICE_UNAVAILABLE', 'workflow service is not available');
+    return engine;
+  };
+
+  return [
+    {
+      method: 'GET',
+      path: '/v1/executors',
+      handler: (request) => {
+        const pageSize = request.query.get('pageSize');
+        if (pageSize !== null && !/^[1-9][0-9]*$/.test(pageSize)) {
+          throw INVALID_ARGUMENT('"pageSize" must be a positive integer');
+        }
+        const all = executors().list();
+        const size = pageSize === null ? all.length : Number(pageSize);
+        const start = Number(request.query.get('pageToken') ?? '0');
+        if (!Number.isInteger(start) || start < 0) {
+          throw INVALID_ARGUMENT('"pageToken" must be a non-negative integer');
+        }
+        const page = all.slice(start, start + size);
+        const next = start + size < all.length ? String(start + size) : undefined;
+        return {
+          status: 200,
+          body: {
+            executors: page,
+            ...(next !== undefined ? { nextPageToken: next } : {}),
+          },
+        };
+      },
+    },
+    {
+      method: 'POST',
+      path: '/v1/workflows/run',
+      handler: async (request) => {
+        const body = asObject(request.body, 'request body');
+        const definition = parseWorkflowDefinition(body);
+        let run;
+        try {
+          run = await workflows().run(definition);
+        } catch (error) {
+          if (error instanceof WorkflowValidationError) throw INVALID_ARGUMENT(error.message);
+          throw error;
+        }
+        return { status: 201, body: run };
+      },
+    },
+    {
+      method: 'GET',
+      path: '/v1/workflows/:id',
+      handler: (request) => {
+        const id = request.params.id ?? '';
+        const run = workflows().get(id);
+        if (!run) throw NOT_FOUND(`Workflow run "${id}" not found`);
+        return { status: 200, body: run };
+      },
+    },
+  ];
+}
+
+/** Minimal Node HTTP surface around the route table. */
+export class BackendServer {
+  private readonly routes: RouteDefinition[];
+  private readonly compiled: Array<{ method: string; regex: RegExp; keys: string[]; handler: RouteHandler }>;
+
+  constructor(private readonly host: PluginHostImpl) {
+    this.routes = createRoutes(host);
+    this.compiled = this.routes.map((route) => ({
+      method: route.method,
+      ...compilePath(route.path),
+      handler: route.handler,
+    }));
+  }
+
+  /** Route list for contract checks and diagnostics. */
+  definitions(): RouteDefinition[] {
+    return this.routes;
+  }
+
+  async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    try {
+      const url = new URL(req.url ?? '/', 'http://localhost');
+      const method = (req.method ?? 'GET').toUpperCase();
+      const matched = this.compiled.find((route) => route.method === method && route.regex.test(url.pathname));
+      if (!matched) {
+        const pathExists = this.compiled.some((route) => route.regex.test(url.pathname));
+        if (pathExists) {
+          throw new ApiError(405, 'METHOD_NOT_ALLOWED', `method ${method} is not allowed on ${url.pathname}`);
+        }
+        throw NOT_FOUND(`no route for ${method} ${url.pathname}`);
+      }
+      const exec = matched.regex.exec(url.pathname) ?? [];
+      const params: Record<string, string> = {};
+      matched.keys.forEach((key, index) => {
+        params[key] = decodeURIComponent(exec[index + 1] ?? '');
+      });
+      const body = method === 'GET' || method === 'DELETE' ? undefined : await readBody(req);
+      const response = await matched.handler({ params, query: url.searchParams, body });
+      writeJson(res, response.status, response.body);
+    } catch (error) {
+      if (error instanceof ApiError) {
+        writeJson(res, error.httpStatus, error.toBody());
+        return;
+      }
+      const message = error instanceof Error ? error.message : 'internal error';
+      writeJson(res, 500, errorBody('INTERNAL', message));
+    }
+  }
+}

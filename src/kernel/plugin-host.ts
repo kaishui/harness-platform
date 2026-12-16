@@ -13,31 +13,32 @@ interface Fiber {
 
 const NO_DEPS: readonly string[] = [];
 
-interface Mirror {
+interface PublishedService {
   readonly owner: string;
-  readonly dispose: Disposer;
+  readonly value: unknown;
 }
 
 /**
  * Plugin host and fiber lifecycle manager.
  *
- * A loaded plugin becomes a `Fiber` with a detached scope. `apply` runs when
- * every `inject` dependency resolves on the host context. If a dependency
- * disappears, the fiber scope is reset (all effects undone in reverse order)
- * and the fiber becomes pending; when the dependency returns, `apply` runs
- * again on a fresh scope. Services a plugin provides are mirrored onto the
- * host context for the lifetime of the activation.
+ * A loaded plugin becomes a `Fiber` with a detached scope. `apply` runs once
+ * every `inject` dependency resolves: a name is available when some active
+ * fiber published it or the host context already has it.
+ *
+ * If a dependency disappears the fiber is rolled back: its scope resets
+ * (effects undone in reverse order) and every service it published is removed
+ * from the host, which cascades to dependents. When the dependency returns the
+ * fiber's `apply` runs again on a fresh scope.
  */
 export class PluginHostImpl implements PluginHost {
   readonly context: ContextImpl;
   private readonly fibers = new Map<string, Fiber>();
   private readonly listeners = new Set<(states: readonly PluginState[]) => void>();
-  private readonly mirrors = new Map<string, Mirror>();
+  private readonly published = new Map<string, PublishedService>();
   private evaluating = false;
 
   constructor(root?: ContextImpl) {
     this.context = root ?? createContext('root');
-    this.context.onChange(() => this.evaluate());
   }
 
   load(plugin: Plugin | Plugin[]): void {
@@ -50,8 +51,17 @@ export class PluginHostImpl implements PluginHost {
     fiber.status = 'disposed';
     fiber.scope.dispose();
     this.fibers.delete(name);
-    this.dropMirrors(name);
+    this.removePublished(name);
     this.evaluate();
+  }
+
+  /** Remove host publications owned by `owner` (after its scope has unwound). */
+  private removePublished(owner: string): void {
+    for (const [name, entry] of [...this.published]) {
+      if (entry.owner !== owner) continue;
+      this.published.delete(name);
+      this.context.removeService(name);
+    }
   }
 
   states(): PluginState[] {
@@ -98,36 +108,37 @@ export class PluginHostImpl implements PluginHost {
         return scope.name;
       },
       effect: (fn) => scope.effect(fn),
-      provide: (name, service) => host.provideMirrored(pluginName, scope, name, service),
+      provide: (name, service) => host.provideFor(pluginName, scope, name, service),
       get: (name) => host.context.get(name),
-      tryGet: ((name: string) => {
-        const value = scope.resolveInHost(name);
-        return value === undefined ? host.context.tryGet(name) : value;
-      }) as Context['tryGet'],
+      tryGet: (name) => host.context.tryGet(name),
       inject: (names, callback) => scope.inject(names, callback),
       isolate: (name) => scope.isolate(name),
-      reset: () => scope.reset(),
-      dispose: () => scope.dispose(),
+      reset: () => {
+        scope.reset();
+      },
+      dispose: () => {
+        scope.dispose();
+      },
     };
   }
 
-  private provideMirrored(
-    pluginName: string,
-    scope: ContextImpl,
-    name: string,
-    service: unknown,
-  ): Disposer {
+  /** Register a service on the fiber scope and publish it on the host. */
+  private provideFor(pluginName: string, scope: ContextImpl, name: string, service: unknown): Disposer {
     const own = scope.provide(name, service);
+    this.published.set(name, { owner: pluginName, value: service });
+    // Publish on the host context so `host.context.get(name)` works, but the
+    // authoritative availability check is `this.published`.
     const mirror = this.context.provide(name, service);
-    this.mirrors.set(name, { owner: pluginName, dispose: mirror });
     let active = true;
     return () => {
       if (!active) return;
       active = false;
       own();
       mirror();
-      if (this.mirrors.get(name)?.dispose === mirror) this.mirrors.delete(name);
-      this.evaluate();
+      const entry = this.published.get(name);
+      if (entry && entry.owner === pluginName && entry.value === service) {
+        this.published.delete(name);
+      }
     };
   }
 
@@ -135,12 +146,14 @@ export class PluginHostImpl implements PluginHost {
     if (this.evaluating) return;
     this.evaluating = true;
     try {
+      // Repeat until a full pass changes nothing, so a plugin publishing a
+      // service can unblock dependent plugins in the same evaluation.
       for (let pass = 0; pass < 100; pass++) {
         let progressed = false;
         for (const fiber of [...this.fibers.values()]) {
           if (fiber.status === 'disposed') continue;
           const deps = fiber.plugin.inject ?? NO_DEPS;
-          const missing = deps.filter((dep) => this.resolveFor(dep) === undefined);
+          const missing = deps.filter((dep) => !this.published.has(dep));
           fiber.missing = missing;
           if (missing.length > 0) {
             if (fiber.status === 'active') {
@@ -160,16 +173,6 @@ export class PluginHostImpl implements PluginHost {
     this.notify();
   }
 
-  /** Resolve a dependency name on the host, skipping the fibers' private scopes. */
-  private resolveFor(name: string): unknown {
-    for (const fiber of this.fibers.values()) {
-      if (fiber.status !== 'active') continue;
-      const own = fiber.scope.resolveInScope(name);
-      if (own !== undefined) return own;
-    }
-    return this.context.tryGet(name);
-  }
-
   private notify(): void {
     const snapshot = this.states();
     for (const listener of [...this.listeners]) listener(snapshot);
@@ -183,8 +186,7 @@ export class PluginHostImpl implements PluginHost {
         fiber.scope.effect(() => disposer);
       }
     } catch (error) {
-      fiber.scope.reset();
-      this.dropMirrors(fiber.plugin.name);
+      this.dropFiberServices(fiber);
       fiber.status = 'pending';
       throw error;
     }
@@ -193,15 +195,16 @@ export class PluginHostImpl implements PluginHost {
   private rollback(fiber: Fiber): void {
     if (fiber.status !== 'active') return;
     fiber.status = 'pending';
-    fiber.scope.reset();
-    this.dropMirrors(fiber.plugin.name);
+    this.dropFiberServices(fiber);
   }
 
-  private dropMirrors(owner: string): void {
-    for (const [name, entry] of [...this.mirrors]) {
-      if (entry.owner !== owner) continue;
-      this.mirrors.delete(name);
-      entry.dispose();
+  /** Undo a fiber's registrations and remove everything it published. */
+  private dropFiberServices(fiber: Fiber): void {
+    fiber.scope.reset();
+    for (const [name, entry] of [...this.published]) {
+      if (entry.owner !== fiber.plugin.name) continue;
+      this.published.delete(name);
+      this.context.removeService(name);
     }
   }
 }

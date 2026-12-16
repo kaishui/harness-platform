@@ -64,14 +64,21 @@ export class ContextImpl implements Context {
 
   effect(fn: () => Disposer): Disposer {
     this.assertUsable();
-    const entry: EffectEntry = { fn, done: false };
+    // Run first, push second: anything `fn` registers lands below this entry,
+    // so reverse-order unwinding tears the inner registration down before the
+    // outer disposer runs.
+    const disposer = fn();
+    const entry: EffectEntry = { fn: disposer, done: false };
     this.effects.push(entry);
+    let removed = false;
     return () => {
-      if (entry.done) return;
-      entry.done = true;
+      if (removed) return;
+      removed = true;
       const index = this.effects.indexOf(entry);
       if (index >= 0) this.effects.splice(index, 1);
-      fn();
+      if (entry.done) return;
+      entry.done = true;
+      disposer();
     };
   }
 

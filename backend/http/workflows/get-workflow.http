@@ -1,0 +1,21 @@
+@baseUrl = http://localhost:8080
+@token = {{$dotenv API_TOKEN}}
+@workflowId = run-1
+
+### Case: normal - get workflow run by id - 200
+# @name getWorkflowNormal
+GET {{baseUrl}}/v1/workflows/{{workflowId}}
+Authorization: Bearer {{token}}
+Accept: application/json
+
+# Expected-Status: 200
+# Expected-Body: {"id":"run-1","status":"succeeded","nodes":{"fetch":{"nodeId":"fetch","status":"succeeded"}}}
+
+### Case: error - workflow run not found - 404
+# @name getWorkflowNotFound
+GET {{baseUrl}}/v1/workflows/does-not-exist
+Authorization: Bearer {{token}}
+Accept: application/json
+
+# Expected-Status: 404
+# Expected-Body: {"error":{"code":"NOT_FOUND","message":"Workflow run \"does-not-exist\" not found"}}

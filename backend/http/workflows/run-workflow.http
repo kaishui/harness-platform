@@ -1,0 +1,86 @@
+@baseUrl = http://localhost:8080
+@token = {{$dotenv API_TOKEN}}
+
+### Case: normal - run a workflow - 201
+# @name runWorkflowNormal
+POST {{baseUrl}}/v1/workflows/run
+Authorization: Bearer {{token}}
+Content-Type: application/json
+Accept: application/json
+
+{
+  "nodes": [
+    {
+      "id": "fetch",
+      "type": "http_request",
+      "inputs": {
+        "url": "https://example.com",
+        "method": "GET"
+      }
+    },
+    {
+      "id": "summarize",
+      "type": "llm_call",
+      "depends_on": ["fetch"],
+      "inputs": {
+        "prompt": "Summarize the fetched page",
+        "system": "You are a concise assistant"
+      }
+    },
+    {
+      "id": "report",
+      "type": "shell",
+      "depends_on": ["summarize"],
+      "inputs": {
+        "command": "echo",
+        "args": ["workflow-complete"]
+      }
+    }
+  ]
+}
+
+# Expected-Status: 201
+# Expected-Body: {"id":"run-1","status":"succeeded","nodes":{"fetch":{"nodeId":"fetch","type":"http_request","status":"succeeded"}}}
+
+### Case: error - empty nodes array - 400
+# @name runWorkflowInvalidBody
+POST {{baseUrl}}/v1/workflows/run
+Authorization: Bearer {{token}}
+Content-Type: application/json
+Accept: application/json
+
+{
+  "nodes": []
+}
+
+# Expected-Status: 400
+# Expected-Body: {"error":{"code":"INVALID_ARGUMENT","message":"\"nodes\" must be a non-empty array"}}
+
+### Case: error - dependency cycle - 400
+# @name runWorkflowCycle
+POST {{baseUrl}}/v1/workflows/run
+Authorization: Bearer {{token}}
+Content-Type: application/json
+Accept: application/json
+
+{
+  "nodes": [
+    { "id": "a", "type": "shell", "depends_on": ["b"], "inputs": { "command": "echo" } },
+    { "id": "b", "type": "shell", "depends_on": ["a"], "inputs": { "command": "echo" } }
+  ]
+}
+
+# Expected-Status: 400
+# Expected-Body: {"error":{"code":"INVALID_ARGUMENT","message":"workflow contains a dependency cycle"}}
+
+### Case: error - malformed JSON body - 400
+# @name runWorkflowMalformedJson
+POST {{baseUrl}}/v1/workflows/run
+Authorization: Bearer {{token}}
+Content-Type: application/json
+Accept: application/json
+
+{ "nodes": [ }
+
+# Expected-Status: 400
+# Expected-Body: {"error":{"code":"INVALID_ARGUMENT","message":"request body is not valid JSON"}}
