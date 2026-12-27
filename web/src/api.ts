@@ -30,6 +30,18 @@ export interface WorkflowRun {
   finishedAt?: string;
 }
 
+export interface PipelineRun {
+  id: string;
+  pipelineId: string;
+  status: string;
+  runId: string;
+  batchId: string;
+  definitionHash: string;
+  trigger: { kind: string; at: string; schedule?: string };
+  nodes: Record<string, { nodeId: string; status: string; outputSha256: string | null; error?: string }>;
+  error?: string;
+}
+
 export interface ApiErrorBody {
   error: { code: string; message: string };
 }
@@ -59,4 +71,12 @@ export const api = {
   runWorkflow: (body: unknown) =>
     request<WorkflowRun>('/v1/workflows/run', { method: 'POST', body: JSON.stringify(body) }),
   getWorkflow: (id: string) => request<WorkflowRun>(`/v1/workflows/${encodeURIComponent(id)}`),
+  runPipeline: (pipelineId: string) =>
+    request<PipelineRun>(`/v1/pipelines/${encodeURIComponent(pipelineId)}/run`, {
+      method: 'POST',
+      body: JSON.stringify({ trigger: 'manual' }),
+    }),
+  listPipelines: () => request<{ pipelines: unknown[] }>('/v1/pipelines'),
+  listPipelineRuns: (pipelineId: string) =>
+    request<{ runs: PipelineRun[] }>(`/v1/pipelines/runs?pipelineId=${encodeURIComponent(pipelineId)}`),
 };

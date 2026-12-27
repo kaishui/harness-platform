@@ -15,7 +15,8 @@
     "dev:server": "node dist/src/backend/server.js",
     "dev:web": "vite --config web/vite.config.ts",
     "build:web": "vite build --config web/vite.config.ts",
-    "dev": "node scripts/dev.mjs"
+    "dev": "node scripts/dev.mjs",
+    "demo:fin": "node scripts/demo-fin.mjs"
   },
   "engines": {
     "node": ">=22"

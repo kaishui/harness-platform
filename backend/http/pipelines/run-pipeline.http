@@ -1,0 +1,45 @@
+@baseUrl = http://localhost:8080
+@token = {{$dotenv API_TOKEN}}
+@pipelineId = monthly-fin-report
+
+### Case: normal - run a pipeline - 201
+# @name runPipelineNormal
+POST {{baseUrl}}/v1/pipelines/{{pipelineId}}/run
+Authorization: Bearer {{token}}
+Content-Type: application/json
+Accept: application/json
+
+{
+  "trigger": "manual"
+}
+
+# Expected-Status: 201
+# Expected-Body: {"id":"pipe-run-1","pipelineId":"monthly-fin-report","status":"succeeded","runId":"fin-beb54772-1","batchId":"batch-beb54772-1","nodes":{"ingest":{"nodeId":"ingest","type":"fin_ingest","status":"succeeded"}}}
+
+### Case: error - unknown pipeline - 404
+# @name runPipelineNotFound
+POST {{baseUrl}}/v1/pipelines/does-not-exist/run
+Authorization: Bearer {{token}}
+Content-Type: application/json
+Accept: application/json
+
+{
+  "trigger": "manual"
+}
+
+# Expected-Status: 404
+# Expected-Body: {"error":{"code":"NOT_FOUND","message":"Pipeline \"does-not-exist\" not found"}}
+
+### Case: error - invalid trigger - 400
+# @name runPipelineInvalidTrigger
+POST {{baseUrl}}/v1/pipelines/{{pipelineId}}/run
+Authorization: Bearer {{token}}
+Content-Type: application/json
+Accept: application/json
+
+{
+  "trigger": "invalid"
+}
+
+# Expected-Status: 400
+# Expected-Body: {"error":{"code":"INVALID_ARGUMENT","message":"\"trigger\" must be \"manual\", \"cron\" or \"http\""}}

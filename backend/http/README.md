@@ -46,3 +46,15 @@ pnpm check:http
 脚本会校验：每个 backend 路由都有对应 `.http` 文件；每个文件同时包含
 `# Case: normal` 与 `# Case: error`；文件内无硬编码 token/password；
 `Expected-Body` 中 JSON 字段均为 lowerCamelCase。
+
+## 金融固定报表契约（pipelines / schedules）
+
+| 接口 | 契约文件 |
+| --- | --- |
+| `POST /v1/pipelines/define` | `pipelines/define-pipeline.http` |
+| `GET /v1/pipelines` | `pipelines/list-pipelines.http` |
+| `GET /v1/pipelines/:id` | `pipelines/get-pipeline.http` |
+| `POST /v1/pipelines/:id/run` | `pipelines/run-pipeline.http` |
+| `GET /v1/pipelines/runs` | `pipelines/list-pipeline-runs.http` |
+| `GET /v1/pipelines/runs/:id` | `pipelines/get-pipeline-run.http` |
+| `GET /v1/schedules` | `schedules/list-schedules.http` |

@@ -1,0 +1,43 @@
+{
+  "batchId": "batch-beb54772-1",
+  "runId": "fin-beb54772-1",
+  "algorithm": "sha256",
+  "entries": [
+    {
+      "nodeId": "snapshot",
+      "type": "snapshot",
+      "sha256": "9baba1b0a19305f63c119242d90423b160dbab57ef78861a952cc5a60c070bed",
+      "previousSha256": null,
+      "chainSha256": "bb1a899b1d99e970bf160e2dc69cdab542aa638b9ba2064f87c200d8cf39c4ba"
+    },
+    {
+      "nodeId": "validation",
+      "type": "validation",
+      "sha256": "255a67b4c8e02356490f3240dd46e47ca4feeda6781f4fd4ca0139d7097b3b91",
+      "previousSha256": "bb1a899b1d99e970bf160e2dc69cdab542aa638b9ba2064f87c200d8cf39c4ba",
+      "chainSha256": "691dba9821a9e3b500e570c87dcb494fcdbecf664f3450562d3154753299701e"
+    },
+    {
+      "nodeId": "reconciliation",
+      "type": "reconciliation",
+      "sha256": "b23a9cd48f4b85b538793cc3b1bd3b72a9c8aa1ceb5dca878b7bba45a64041aa",
+      "previousSha256": "691dba9821a9e3b500e570c87dcb494fcdbecf664f3450562d3154753299701e",
+      "chainSha256": "1342b781098dbab50ec808c6ad82190a7968ba0de538459244437cafe221dd55"
+    },
+    {
+      "nodeId": "report",
+      "type": "report",
+      "sha256": "d33a36fd807dcb21baa03ac3d62e56e00a1679709030d58166436d3f9fffd7f7",
+      "previousSha256": "1342b781098dbab50ec808c6ad82190a7968ba0de538459244437cafe221dd55",
+      "chainSha256": "ffcf52ea25da89932d2e11b8d2396fba40879aed3be09dea0d0cf9d34dd78a2f"
+    },
+    {
+      "nodeId": "workpaper",
+      "type": "workpaper",
+      "sha256": "96ea5e8284d95207947e6bd226a12e054093271758c37adb87808ca6f946d2a9",
+      "previousSha256": "ffcf52ea25da89932d2e11b8d2396fba40879aed3be09dea0d0cf9d34dd78a2f",
+      "chainSha256": "2f42f22e92525650d873fc0565922a92a43a0297b118e694c8166c699a90d12c"
+    }
+  ],
+  "rootHash": "2f42f22e92525650d873fc0565922a92a43a0297b118e694c8166c699a90d12c"
+}

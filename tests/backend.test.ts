@@ -36,6 +36,12 @@ describe('backend endpoints', () => {
     expect(status).toBe(200);
     expect(json.executors.map((entry: { type: string }) => entry.type).sort()).toEqual([
       'compose_article',
+      'fin_calculate',
+      'fin_ingest',
+      'fin_render',
+      'fin_result',
+      'fin_validate',
+      'fin_workpaper',
       'http_request',
       'llm_call',
       'shell',
@@ -125,5 +131,105 @@ describe('backend endpoints', () => {
     host.load(createHttpExecutorPlugin());
     expect(registry.get('http_request')).toBeDefined();
     host.dispose();
+  });
+});
+
+describe('pipeline endpoints (fixed financial report)', () => {
+  it('runs the fixed report pipeline through POST /v1/pipelines/:id/run and returns the run ledger', async () => {
+    const { status, json } = await call('POST', '/v1/pipelines/monthly-fin-report/run', { trigger: 'http' });
+    expect(status).toBe(201);
+    expect(json.status).toBe('succeeded');
+    expect(json.pipelineId).toBe('monthly-fin-report');
+    expect(json.runId).toMatch(/^fin-/);
+    expect(json.batchId).toMatch(/^batch-/);
+    expect(json.trigger).toMatchObject({ kind: 'http' });
+    expect(Object.keys(json.nodes)).toEqual(['ingest', 'validate', 'calculate', 'render', 'workpaper', 'result']);
+    for (const node of Object.values(json.nodes) as Array<{ status: string; outputSha256?: string }>) {
+      expect(node).toMatchObject({ status: 'succeeded' });
+      expect(node.outputSha256).toMatch(/^[0-9a-f]{64}$/);
+    }
+
+    const fetched = await call('GET', `/v1/pipelines/runs/${json.id}`);
+    expect(fetched.status).toBe(200);
+    expect(fetched.json.runId).toBe(json.runId);
+
+    const listed = await call('GET', '/v1/pipelines/runs?pipelineId=monthly-fin-report');
+    expect(listed.status).toBe(200);
+    expect(listed.json.runs.some((run: { id: string }) => run.id === json.id)).toBe(true);
+  });
+
+  it('serves the built-in pipeline definition with its definitionHash', async () => {
+    const { status, json } = await call('GET', '/v1/pipelines/monthly-fin-report');
+    expect(status).toBe(200);
+    expect(json.id).toBe('monthly-fin-report');
+    expect(json.definitionHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(json.nodes.map((node: { id: string }) => node.id)).toEqual([
+      'ingest',
+      'validate',
+      'calculate',
+      'render',
+      'workpaper',
+      'result',
+    ]);
+  });
+
+  it('lists registered pipelines and schedules with pagination', async () => {
+    const pipelines = await call('GET', '/v1/pipelines?pageSize=1');
+    expect(pipelines.status).toBe(200);
+    expect(pipelines.json.pipelines).toHaveLength(1);
+    const next = await call('GET', `/v1/pipelines?pageSize=1&pageToken=${pipelines.json.nextPageToken ?? '0'}`);
+    expect(next.status).toBe(200);
+
+    const schedules = await call('GET', '/v1/schedules');
+    expect(schedules.status).toBe(200);
+    expect(schedules.json.schedules).toEqual([
+      expect.objectContaining({
+        pipelineId: 'monthly-fin-report',
+        cron: '0 8 * * 1-5',
+        timezone: 'Asia/Shanghai',
+      }),
+    ]);
+  });
+
+  it('returns unified errors for unknown pipelines, unknown runs and invalid bodies', async () => {
+    const missing = await call('POST', '/v1/pipelines/nope/run', {});
+    expect(missing.status).toBe(404);
+    expect(missing.json).toEqual({
+      error: { code: 'NOT_FOUND', message: 'Pipeline "nope" not found' },
+    });
+
+    const missingRun = await call('GET', '/v1/pipelines/runs/nope');
+    expect(missingRun.status).toBe(404);
+
+    const badTrigger = await call('POST', '/v1/pipelines/monthly-fin-report/run', { trigger: 'later' });
+    expect(badTrigger.status).toBe(400);
+    expect(badTrigger.json.error.code).toBe('INVALID_ARGUMENT');
+
+    const badDefine = await call('POST', '/v1/pipelines/define', { id: 'x', nodes: [] });
+    expect(badDefine.status).toBe(400);
+    expect(badDefine.json.error.code).toBe('INVALID_ARGUMENT');
+  });
+
+  it('defines a pipeline from request body and rejects a cyclic definition', async () => {
+    const ok = await call('POST', '/v1/pipelines/define', {
+      id: 'ad-hoc-report',
+      description: 'test',
+      nodes: [
+        { id: 'ingest', type: 'fin_ingest', inputs: { source: 'fixture' } },
+        { id: 'validate', type: 'fin_validate', depends_on: ['ingest'], inputs: { dataset: 'nodes.ingest.output' } },
+      ],
+    });
+    expect(ok.status).toBe(201);
+    expect(ok.json.id).toBe('ad-hoc-report');
+
+    const cyclic = await call('POST', '/v1/pipelines/define', {
+      id: 'cyclic',
+      nodes: [
+        { id: 'a', type: 'fin_ingest', depends_on: ['b'] },
+        { id: 'b', type: 'fin_validate', depends_on: ['a'] },
+      ],
+    });
+    expect(cyclic.status).toBe(400);
+    expect(cyclic.json.error.message).toContain('dependency cycle');
   });
 });

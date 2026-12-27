@@ -115,3 +115,58 @@ export const SAMPLE_ARTICLE = {
   ],
 };
 
+
+/**
+ * 金融固定报表 pipeline 的节点定义（与后端 `buildFixedReportPipeline()`
+ * 一致）。在编辑器里运行时与 `POST /v1/pipelines/monthly-fin-report/run`
+ * 走完全相同的 6 个节点。
+ */
+export const SAMPLE_FIN_REPORT = {
+  id: 'monthly-fin-report',
+  nodes: [
+    {
+      id: 'ingest',
+      type: 'fin_ingest',
+      inputs: { source: 'fixture', params: { dataset: 'default' } },
+    },
+    {
+      id: 'validate',
+      type: 'fin_validate',
+      depends_on: ['ingest'],
+      inputs: { dataset: 'nodes.ingest.output' },
+    },
+    {
+      id: 'calculate',
+      type: 'fin_calculate',
+      depends_on: ['validate'],
+      inputs: { dataset: 'nodes.validate.output' },
+    },
+    {
+      id: 'render',
+      type: 'fin_render',
+      depends_on: ['calculate'],
+      inputs: { dataset: 'nodes.calculate.output', title: '月度固定报表' },
+    },
+    {
+      id: 'workpaper',
+      type: 'fin_workpaper',
+      depends_on: ['calculate', 'render', 'ingest'],
+      inputs: {
+        ingest: 'nodes.ingest.output',
+        validated: 'nodes.calculate.output',
+        report: 'nodes.render.output',
+      },
+    },
+    {
+      id: 'result',
+      type: 'fin_result',
+      depends_on: ['workpaper', 'render', 'ingest', 'calculate'],
+      inputs: {
+        ingest: 'nodes.ingest.output',
+        validated: 'nodes.calculate.output',
+        report: 'nodes.render.output',
+        workpaper: 'nodes.workpaper.output',
+      },
+    },
+  ],
+};

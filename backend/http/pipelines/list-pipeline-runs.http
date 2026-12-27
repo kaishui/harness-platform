@@ -1,0 +1,20 @@
+@baseUrl = http://localhost:8080
+@token = {{$dotenv API_TOKEN}}
+
+### Case: normal - list pipeline runs - 200
+# @name listPipelineRunsNormal
+GET {{baseUrl}}/v1/pipelines/runs?pipelineId=monthly-fin-report
+Authorization: Bearer {{token}}
+Accept: application/json
+
+# Expected-Status: 200
+# Expected-Body: {"runs":[{"id":"pipe-run-1","pipelineId":"monthly-fin-report","status":"succeeded","runId":"fin-beb54772-1","batchId":"batch-beb54772-1"}]}
+
+### Case: error - invalid pageSize - 400
+# @name listPipelineRunsInvalidPageSize
+GET {{baseUrl}}/v1/pipelines/runs?pageSize=abc
+Authorization: Bearer {{token}}
+Accept: application/json
+
+# Expected-Status: 400
+# Expected-Body: {"error":{"code":"INVALID_ARGUMENT","message":"\"pageSize\" must be a positive integer"}}

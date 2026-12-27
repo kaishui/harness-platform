@@ -7,6 +7,13 @@ import { EXECUTOR_REGISTRY_SERVICE } from '../executor/registry.js';
 import type { ExecutorRegistryService } from '../executor/types.js';
 import { WORKFLOW_SERVICE, type WorkflowDefinition, type WorkflowEngineService } from '../workflow/types.js';
 import { WorkflowValidationError } from '../workflow/engine.js';
+import {
+  PIPELINE_KERNEL_SERVICE,
+  type PipelineKernelService,
+  type DefinePipelineRequest,
+} from '../pipeline/types.js';
+import { PipelineError } from '../pipeline/kernel.js';
+import { SCHEDULE_SERVICE, type ScheduleService } from '../finance/schedule.js';
 import { ApiError, INVALID_ARGUMENT, NOT_FOUND, errorBody } from './errors.js';
 
 export interface ApiResponse {
@@ -150,6 +157,38 @@ export function createRoutes(host: PluginHostImpl): RouteDefinition[] {
     if (!engine) throw new ApiError(503, 'SERVICE_UNAVAILABLE', 'workflow service is not available');
     return engine;
   };
+  const pipelines = (): PipelineKernelService => {
+    const kernel = host.context.tryGet<PipelineKernelService>(PIPELINE_KERNEL_SERVICE);
+    if (!kernel) throw new ApiError(503, 'SERVICE_UNAVAILABLE', 'pipelineKernel service is not available');
+    return kernel;
+  };
+  const schedules = (): ScheduleService => {
+    const service = host.context.tryGet<ScheduleService>(SCHEDULE_SERVICE);
+    if (!service) throw new ApiError(503, 'SERVICE_UNAVAILABLE', 'financeSchedule service is not available');
+    return service;
+  };
+  const pipelineError = (error: unknown): never => {
+    if (error instanceof PipelineError) {
+      if (error.code === 'NOT_FOUND') throw NOT_FOUND(error.message);
+      if (error.code === 'INVALID_ARGUMENT') throw INVALID_ARGUMENT(error.message);
+      throw new ApiError(503, 'FAILED_PRECONDITION', error.message);
+    }
+    throw error;
+  };
+  const page = <T>(all: readonly T[], query: URLSearchParams): { items: T[]; nextPageToken?: string } => {
+    const pageSize = query.get('pageSize');
+    if (pageSize !== null && !/^[1-9][0-9]*$/.test(pageSize)) {
+      throw INVALID_ARGUMENT('"pageSize" must be a positive integer');
+    }
+    const size = pageSize === null ? all.length : Number(pageSize);
+    const start = Number(query.get('pageToken') ?? '0');
+    if (!Number.isInteger(start) || start < 0) {
+      throw INVALID_ARGUMENT('"pageToken" must be a non-negative integer');
+    }
+    const items = all.slice(start, start + size);
+    const next = start + size < all.length ? String(start + size) : undefined;
+    return { items, ...(next !== undefined ? { nextPageToken: next } : {}) };
+  };
 
   return [
     {
@@ -201,6 +240,109 @@ export function createRoutes(host: PluginHostImpl): RouteDefinition[] {
         const run = workflows().get(id);
         if (!run) throw NOT_FOUND(`Workflow run "${id}" not found`);
         return { status: 200, body: run };
+      },
+    },
+    {
+      method: 'POST',
+      path: '/v1/pipelines/define',
+      handler: (request) => {
+        const body = asObject(request.body, 'request body');
+        const nodesRaw = body.nodes;
+        if (!Array.isArray(nodesRaw) || nodesRaw.length === 0) {
+          throw INVALID_ARGUMENT('"nodes" must be a non-empty array');
+        }
+        const requestBody: DefinePipelineRequest = {
+          id: requireString(body.id, 'id', 64),
+          ...(body.description !== undefined ? { description: requireString(body.description, 'description', 512) } : {}),
+          nodes: parseWorkflowDefinition({ nodes: nodesRaw }).nodes,
+        };
+        try {
+          return { status: 201, body: pipelines().define(requestBody) };
+        } catch (error) {
+          return pipelineError(error);
+        }
+      },
+    },
+    {
+      method: 'GET',
+      path: '/v1/pipelines',
+      handler: (request) => {
+        const paged = page(pipelines().list(), request.query);
+        return {
+          status: 200,
+          body: {
+            pipelines: paged.items,
+            ...(paged.nextPageToken !== undefined ? { nextPageToken: paged.nextPageToken } : {}),
+          },
+        };
+      },
+    },
+    {
+      method: 'GET',
+      path: '/v1/pipelines/runs',
+      handler: (request) => {
+        const pipelineId = request.query.get('pipelineId') ?? undefined;
+        const paged = page(pipelines().listRuns(pipelineId ?? undefined), request.query);
+        return {
+          status: 200,
+          body: {
+            runs: paged.items,
+            ...(paged.nextPageToken !== undefined ? { nextPageToken: paged.nextPageToken } : {}),
+          },
+        };
+      },
+    },
+    {
+      method: 'GET',
+      path: '/v1/pipelines/runs/:id',
+      handler: (request) => {
+        const id = request.params.id ?? '';
+        const run = pipelines().getRun(id);
+        if (!run) throw NOT_FOUND(`Pipeline run "${id}" not found`);
+        return { status: 200, body: run };
+      },
+    },
+    {
+      method: 'POST',
+      path: '/v1/pipelines/:id/run',
+      handler: async (request) => {
+        const body = request.body === undefined ? {} : asObject(request.body, 'request body');
+        const trigger = body.trigger;
+        if (trigger !== undefined && trigger !== 'manual' && trigger !== 'cron' && trigger !== 'http') {
+          throw INVALID_ARGUMENT('"trigger" must be "manual", "cron" or "http"');
+        }
+        try {
+          const run = await pipelines().run(request.params.id ?? '', { trigger: trigger ?? 'manual' });
+          return { status: 201, body: run };
+        } catch (error) {
+          return pipelineError(error);
+        }
+      },
+    },
+    {
+      method: 'GET',
+      path: '/v1/pipelines/:id',
+      handler: (request) => {
+        const id = request.params.id ?? '';
+        const kernel = pipelines();
+        const definition = kernel.get(id);
+        if (!definition) throw NOT_FOUND(`Pipeline "${id}" not found`);
+        return { status: 200, body: { ...definition, definitionHash: kernel.definitionHash(id) } };
+      },
+    },
+    {
+      method: 'GET',
+      path: '/v1/schedules',
+      handler: (request) => {
+        const all = schedules().list();
+        const paged = page(all, request.query);
+        return {
+          status: 200,
+          body: {
+            schedules: paged.items,
+            ...(paged.nextPageToken !== undefined ? { nextPageToken: paged.nextPageToken } : {}),
+          },
+        };
       },
     },
   ];

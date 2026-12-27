@@ -1,0 +1,20 @@
+@baseUrl = http://localhost:8080
+@token = {{$dotenv API_TOKEN}}
+
+### Case: normal - list registered schedules - 200
+# @name listSchedulesNormal
+GET {{baseUrl}}/v1/schedules
+Authorization: Bearer {{token}}
+Accept: application/json
+
+# Expected-Status: 200
+# Expected-Body: {"schedules":[{"id":"daily-monthly-fin-report","pipelineId":"monthly-fin-report","cron":"0 8 * * 1-5","timezone":"Asia/Shanghai"}]}
+
+### Case: error - invalid pageSize - 400
+# @name listSchedulesInvalidPageSize
+GET {{baseUrl}}/v1/schedules?pageSize=abc
+Authorization: Bearer {{token}}
+Accept: application/json
+
+# Expected-Status: 400
+# Expected-Body: {"error":{"code":"INVALID_ARGUMENT","message":"\"pageSize\" must be a positive integer"}}

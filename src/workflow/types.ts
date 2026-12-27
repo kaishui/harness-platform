@@ -1,3 +1,9 @@
+/** Options for a single workflow run. */
+export interface ExecuteOptions {
+  /** Batch identity stamped onto every node's execution context. */
+  readonly batch?: import('../executor/types.js').RunBatchContext;
+}
+
 /** Declarative DAG node. Inputs may contain `nodes.<id>.output` references. */
 export interface WorkflowNode {
   readonly id: string;
@@ -39,9 +45,9 @@ export interface WorkflowRun {
 
 export interface WorkflowEngineService {
   /** Starts a run and returns the live run handle; polling the run object reflects progress. */
-  start(definition: WorkflowDefinition): WorkflowRun;
+  start(definition: WorkflowDefinition, options?: ExecuteOptions): WorkflowRun;
   /** Runs the workflow to completion. */
-  run(definition: WorkflowDefinition): Promise<WorkflowRun>;
+  run(definition: WorkflowDefinition, options?: ExecuteOptions): Promise<WorkflowRun>;
   /** Latest snapshot of a run, if the id is known. */
   get(runId: string): WorkflowRun | undefined;
   /** Lists runs, newest first. */

@@ -12,6 +12,12 @@ export interface FailureContract {
   readonly timeoutMs: number;
 }
 
+/** Batch identity shared by the nodes of one pipeline run. */
+export interface RunBatchContext {
+  readonly runId: string;
+  readonly batchId: string;
+}
+
 /** Runtime information passed to an executor for each node execution. */
 export interface ExecutionContext {
   readonly workflowId: string;
@@ -22,6 +28,8 @@ export interface ExecutionContext {
   get<T = unknown>(name: string): T;
   /** Read a service from the host context if present. */
   tryGet<T = unknown>(name: string): T | undefined;
+  /** Batch identity for this run, when the runner is a managed pipeline. */
+  getBatchContext?(): RunBatchContext | undefined;
 }
 
 export interface Executor<NodeInput = unknown, Output = unknown> {

@@ -1,0 +1,52 @@
+@baseUrl = http://localhost:8080
+@token = {{$dotenv API_TOKEN}}
+
+### Case: normal - define a fixed report pipeline - 201
+# @name definePipelineNormal
+POST {{baseUrl}}/v1/pipelines/define
+Authorization: Bearer {{token}}
+Content-Type: application/json
+Accept: application/json
+
+{
+  "id": "monthly-fin-report",
+  "description": "固定金融报表：接入 → 校验 → 勾稽 → 渲染 → 底稿 → 证据",
+  "nodes": [
+    { "id": "ingest", "type": "fin_ingest", "inputs": { "source": "fixture", "params": { "dataset": "default" } } },
+    { "id": "validate", "type": "fin_validate", "depends_on": ["ingest"], "inputs": { "dataset": "nodes.ingest.output" } },
+    { "id": "calculate", "type": "fin_calculate", "depends_on": ["validate"], "inputs": { "dataset": "nodes.validate.output" } }
+  ]
+}
+
+# Expected-Status: 201
+# Expected-Body: {"id":"monthly-fin-report","description":"固定金融报表","nodes":[{"id":"ingest","type":"fin_ingest"}]}
+
+### Case: error - empty nodes array - 400
+# @name definePipelineEmptyNodes
+POST {{baseUrl}}/v1/pipelines/define
+Authorization: Bearer {{token}}
+Content-Type: application/json
+Accept: application/json
+
+{
+  "id": "monthly-fin-report",
+  "nodes": []
+}
+
+# Expected-Status: 400
+# Expected-Body: {"error":{"code":"INVALID_ARGUMENT","message":"\"nodes\" must be a non-empty array"}}
+
+### Case: error - invalid pipeline id - 400
+# @name definePipelineInvalidId
+POST {{baseUrl}}/v1/pipelines/define
+Authorization: Bearer {{token}}
+Content-Type: application/json
+Accept: application/json
+
+{
+  "id": "bad id!",
+  "nodes": [{ "id": "ingest", "type": "fin_ingest", "inputs": { "source": "fixture" } }]
+}
+
+# Expected-Status: 400
+# Expected-Body: {"error":{"code":"INVALID_ARGUMENT","message":"\"id\" must match [A-Za-z0-9][A-Za-z0-9_-]{0,63}"}}

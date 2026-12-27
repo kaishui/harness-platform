@@ -1,8 +1,9 @@
 import type { Context, Plugin } from '../kernel/types.js';
 import { EXECUTOR_REGISTRY_SERVICE } from '../executor/registry.js';
-import type { ExecutionContext, Executor, ExecutorRegistryService } from '../executor/types.js';
+import type { ExecutionContext, Executor, ExecutorRegistryService, RunBatchContext } from '../executor/types.js';
 import {
   WORKFLOW_SERVICE,
+  type ExecuteOptions,
   type NodeRunResult,
   type WorkflowDefinition,
   type WorkflowEngineService,
@@ -140,7 +141,7 @@ export class WorkflowEngine implements WorkflowEngineService {
 
   constructor(private readonly ctx: Context) {}
 
-  start(definition: WorkflowDefinition): WorkflowRun {
+  start(definition: WorkflowDefinition, options: ExecuteOptions = {}): WorkflowRun {
     const nodes = validate(definition);
     const id = `run-${++runCounter}`;
     let resolveRun: (run: WorkflowRun) => void = () => undefined;
@@ -158,12 +159,12 @@ export class WorkflowEngine implements WorkflowEngineService {
     this.runs.set(id, run);
     this.emit(run);
     // Defer one microtask so `start()` returns before the first node finishes.
-    void Promise.resolve().then(() => this.execute(run, nodes, definition));
+    void Promise.resolve().then(() => this.execute(run, nodes, definition, options));
     return this.snapshot(run);
   }
 
-  async run(definition: WorkflowDefinition): Promise<WorkflowRun> {
-    const started = this.start(definition);
+  async run(definition: WorkflowDefinition, options: ExecuteOptions = {}): Promise<WorkflowRun> {
+    const started = this.start(definition, options);
     const internal = this.runs.get(started.id);
     if (!internal) throw new Error('workflow run was not created');
     return internal.promise;
@@ -214,6 +215,7 @@ export class WorkflowEngine implements WorkflowEngineService {
     run: InternalRun,
     nodeMap: Map<string, WorkflowNode>,
     definition: WorkflowDefinition,
+    options: ExecuteOptions,
   ): Promise<void> {
     const registry = this.ctx.tryGet<ExecutorRegistryService>(EXECUTOR_REGISTRY_SERVICE);
     const outputs: Record<string, unknown> = {};
@@ -256,7 +258,7 @@ export class WorkflowEngine implements WorkflowEngineService {
         this.emit(run);
         return;
       }
-      const outcome = await this.attempt(run.id, node, executor, inputs);
+      const outcome = await this.attempt(run.id, node, executor, inputs, options.batch);
       if (outcome.ok) {
         outputs[node.id] = outcome.output;
         run.nodes[node.id] = {
@@ -309,6 +311,7 @@ export class WorkflowEngine implements WorkflowEngineService {
     node: WorkflowNode,
     executor: Executor,
     inputs: Record<string, unknown>,
+    batch: RunBatchContext | undefined,
   ): Promise<AttemptOutcome> {
     const contract = executor.failureContract;
     const maxAttempts = 1 + (contract.retryable ? Math.max(0, contract.maxRetries) : 0);
@@ -318,6 +321,7 @@ export class WorkflowEngine implements WorkflowEngineService {
       inputs,
       get: <T>(name: string) => this.ctx.get<T>(name),
       tryGet: <T>(name: string) => this.ctx.tryGet<T>(name),
+      ...(batch !== undefined ? { getBatchContext: () => batch } : {}),
     };
     let lastError = '';
     let attempts = 0;

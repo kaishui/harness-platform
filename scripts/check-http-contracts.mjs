@@ -29,6 +29,13 @@ const ROUTE_FILES = {
   'GET /v1/executors': 'backend/http/executors/list-executors.http',
   'POST /v1/workflows/run': 'backend/http/workflows/run-workflow.http',
   'GET /v1/workflows/:id': 'backend/http/workflows/get-workflow.http',
+  'POST /v1/pipelines/define': 'backend/http/pipelines/define-pipeline.http',
+  'GET /v1/pipelines': 'backend/http/pipelines/list-pipelines.http',
+  'GET /v1/pipelines/:id': 'backend/http/pipelines/get-pipeline.http',
+  'POST /v1/pipelines/:id/run': 'backend/http/pipelines/run-pipeline.http',
+  'GET /v1/pipelines/runs': 'backend/http/pipelines/list-pipeline-runs.http',
+  'GET /v1/pipelines/runs/:id': 'backend/http/pipelines/get-pipeline-run.http',
+  'GET /v1/schedules': 'backend/http/schedules/list-schedules.http',
 };
 
 function walkHttpFiles(dir) {
