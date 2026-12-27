@@ -12,6 +12,8 @@
 
 - [docs/architecture.md](docs/architecture.md)：架构设计文档（分层、内核语义、生命周期时序、扩展点、测试矩阵）
 - [docs/usage.md](docs/usage.md)：使用说明（启动、API 示例、.http 运行、新增插件/接口步骤、排障）
+- [docs/agent-loop.md](docs/agent-loop.md)：Agent Loop 实现指南（参考 DeepSeek Harness 能力 Seams：服务角色、turn/step 状态机、接口定义、本仓库落地路径）
+- [docs/agent-loop-cordis-finance.md](docs/agent-loop-cordis-finance.md)：通用模型层与 Cordis 落地代码稿；金融数据场景下 Harness 的保证边界与补强清单
 - [backend/http/README.md](backend/http/README.md)：`.http` 契约规范与运行方式
 
 ## Agent Chain：deepagents → LangGraph → LangChain → ACP → OpenCode
