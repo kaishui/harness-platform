@@ -36,6 +36,9 @@ const ROUTE_FILES = {
   'GET /v1/pipelines/runs': 'backend/http/pipelines/list-pipeline-runs.http',
   'GET /v1/pipelines/runs/:id': 'backend/http/pipelines/get-pipeline-run.http',
   'GET /v1/schedules': 'backend/http/schedules/list-schedules.http',
+  'GET /v1/rsi/audit': 'backend/http/rsi/list-rsi-audit.http',
+  'GET /v1/rsi/policy': 'backend/http/rsi/get-rsi-policy.http',
+  'POST /v1/rsi/drill': 'backend/http/rsi/run-rsi-drill.http',
 };
 
 function walkHttpFiles(dir) {

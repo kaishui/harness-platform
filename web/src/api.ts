@@ -46,6 +46,45 @@ export interface ApiErrorBody {
   error: { code: string; message: string };
 }
 
+/* ------------------------------ RSI audit console ------------------------------ */
+
+export interface RsiAuditEvent {
+  seq: number;
+  id: string;
+  at: string;
+  kind: string;
+  action: string;
+  status: string;
+  summary: string;
+  details?: Record<string, unknown>;
+}
+
+export interface RsiPolicy {
+  root: string;
+  writableRoots: string[];
+  frozenPaths: string[];
+  /** `null` 表示不限制命令。 */
+  allowedCommands: string[] | null;
+  guardRules: Array<{ name: string; [key: string]: unknown }>;
+  approvers: number;
+}
+
+export type RsiDrillScenario =
+  | 'frozen-write'
+  | 'outside-write'
+  | 'allowed-write'
+  | 'shell-unapproved'
+  | 'header-fingerprint';
+
+export interface RsiDrillResult {
+  scenario: string;
+  outcome: 'blocked' | 'allowed';
+  code: string;
+  message: string;
+  auditEventIds: string[];
+  details?: Record<string, unknown>;
+}
+
 export class ApiError extends Error {
   constructor(readonly status: number, readonly code: string, message: string) {
     super(message);
@@ -79,4 +118,15 @@ export const api = {
   listPipelines: () => request<{ pipelines: unknown[] }>('/v1/pipelines'),
   listPipelineRuns: (pipelineId: string) =>
     request<{ runs: PipelineRun[] }>(`/v1/pipelines/runs?pipelineId=${encodeURIComponent(pipelineId)}`),
+  getRsiPolicy: () => request<RsiPolicy>('/v1/rsi/policy'),
+  listRsiAudit: (filter?: { kind?: string; action?: string; limit?: number }) => {
+    const params = new URLSearchParams();
+    if (filter?.kind) params.set('kind', filter.kind);
+    if (filter?.action) params.set('action', filter.action);
+    if (filter?.limit !== undefined) params.set('limit', String(filter.limit));
+    const query = params.toString();
+    return request<{ events: RsiAuditEvent[]; count: number }>(`/v1/rsi/audit${query ? `?${query}` : ''}`);
+  },
+  runRsiDrill: (scenario: RsiDrillScenario) =>
+    request<RsiDrillResult>('/v1/rsi/drill', { method: 'POST', body: JSON.stringify({ scenario }) }),
 };

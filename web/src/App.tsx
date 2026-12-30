@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api, ApiError, type ExecutorInfo, type NodeRunResult, type PipelineRun, type WorkflowRun } from './api';
 import { SAMPLE_ARTICLE, SAMPLE_FIN_REPORT, SAMPLE_PARALLEL, SAMPLE_WORKFLOW } from './samples';
+import RsiConsole from './RsiConsole';
 
 const STATUS_LABEL: Record<string, string> = {
   succeeded: '成功',
@@ -212,6 +213,8 @@ export default function App(): JSX.Element {
             </>
           )}
         </section>
+
+        <RsiConsole />
       </main>
     </div>
   );

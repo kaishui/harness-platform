@@ -7,6 +7,7 @@ import { createWriteFileExecutorPlugin } from '../executors/write-file.js';
 import { createWorkflowEnginePlugin } from '../workflow/engine.js';
 import { WORKFLOW_SERVICE, type WorkflowEngineService } from '../workflow/types.js';
 import { articleWorkflow, UI_TUTORIAL_SPEC } from './workflow.js';
+import { createRsiCorePlugin, createDevApproverPlugin } from '../rsi/rsi-plugin.js';
 
 /** Runs the "write a technical getting-started article" workflow end to end. */
 async function main(): Promise<void> {
@@ -18,6 +19,9 @@ async function main(): Promise<void> {
     createLlmExecutorPlugin(),
     createComposeArticleExecutorPlugin(),
     createWriteFileExecutorPlugin(),
+    // Dev demo: mount the P0 RSI core plus the explicit dev approver (auto-allow).
+    createRsiCorePlugin(),
+    createDevApproverPlugin(),
   ]);
 
   const registry = host.context.get<ExecutorRegistryService>(EXECUTOR_REGISTRY_SERVICE);

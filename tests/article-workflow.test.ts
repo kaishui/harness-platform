@@ -11,6 +11,25 @@ import { createWriteFileExecutorPlugin } from '../src/executors/write-file.js';
 import { createWorkflowEnginePlugin } from '../src/workflow/engine.js';
 import { WORKFLOW_SERVICE, type WorkflowEngineService } from '../src/workflow/types.js';
 import { articleWorkflow, buildArticleWorkflow, UI_TUTORIAL_SPEC } from '../src/article/workflow.js';
+import { createSandboxPolicyPlugin } from '../src/rsi/sandbox-policy.js';
+import { RSI_TOOL_GUARD_SERVICE, type ToolGuardService } from '../src/rsi/types.js';
+import type { Context, Plugin } from '../src/kernel/types.js';
+
+/** Inline guard that allows every action; executors fail closed without a guard. */
+function allowGuardPlugin(): Plugin {
+  return {
+    name: 'test-allow-guard',
+    inject: [],
+    apply(ctx: Context) {
+      const guard: ToolGuardService = {
+        addRule: () => () => undefined,
+        evaluate: () => ({ action: 'allow', reason: 'test', guard: 'test-allow-guard' }),
+        listRules: () => [{ name: 'test-allow-guard' }],
+      };
+      ctx.provide(RSI_TOOL_GUARD_SERVICE, guard);
+    },
+  };
+}
 
 function loadHost(baseDir: string) {
   const host = createHost();
@@ -21,6 +40,8 @@ function loadHost(baseDir: string) {
     createLlmExecutorPlugin(),
     createComposeArticleExecutorPlugin(),
     createWriteFileExecutorPlugin(baseDir),
+    createSandboxPolicyPlugin({ root: baseDir, writableRoots: ['.'] }),
+    allowGuardPlugin(),
   ]);
   return host;
 }

@@ -2,6 +2,16 @@ import { execFile } from 'node:child_process';
 import type { Context, Plugin } from '../kernel/types.js';
 import { EXECUTOR_REGISTRY_SERVICE } from '../executor/registry.js';
 import type { ExecutionContext, Executor, ExecutorRegistryService } from '../executor/types.js';
+import { SandboxViolationError } from '../rsi/errors.js';
+import { enforceToolAction } from '../rsi/enforce.js';
+import {
+  RSI_AUDIT_LOG_SERVICE,
+  RSI_SANDBOX_POLICY_SERVICE,
+  type GuardContext,
+  type RsiAuditLogService,
+  type SandboxPolicyService,
+  type ShellInvocation,
+} from '../rsi/types.js';
 
 export interface ShellInput {
   /** Command to execute. Uses `command` when provided, otherwise `cmd`. */
@@ -40,13 +50,16 @@ function splitCommand(cmd: string): { file: string; args: string[] } {
 /**
  * `shell` executor: runs a command with `execFile` (no shell interpolation of
  * `args`). Failure contract: not retryable, 10s timeout per attempt.
+ *
+ * Every invocation passes the shared RSI boundary before a process is spawned:
+ * sandbox policy (fail-closed when the service is absent) → guard → approval.
  */
 export function createShellExecutor(options: Partial<ShellOptions> = {}): Executor<ShellInput, ShellOutput> {
   const settings = { ...DEFAULT_OPTIONS, ...options };
   return {
     type: 'shell',
     failureContract: { retryable: false, maxRetries: 0, timeoutMs: settings.timeoutMs },
-    async execute(node: ShellInput, _context: ExecutionContext): Promise<ShellOutput> {
+    async execute(node: ShellInput, context: ExecutionContext): Promise<ShellOutput> {
       const raw = node.command ?? node.cmd;
       if (!raw) throw new Error('shell executor requires "command" (or "cmd")');
       let file: string;
@@ -59,12 +72,51 @@ export function createShellExecutor(options: Partial<ShellOptions> = {}): Execut
         file = raw.split(/\s+/)[0] ?? raw;
         args = node.args ? [...node.args] : splitCommand(raw).args;
       }
+
+      const policy = context.tryGet<SandboxPolicyService>(RSI_SANDBOX_POLICY_SERVICE);
+      if (!policy) {
+        throw new SandboxViolationError(
+          'INVALID_INPUT',
+          'no rsiSandboxPolicy service available (fail-closed)',
+        );
+      }
+
+      const invocation: ShellInvocation = { file, args, cwd: node.cwd };
+      const sandbox = policy.checkShell(invocation);
+      let normalized: ShellInvocation | undefined;
+      if (sandbox.allowed) normalized = policy.assertShell(invocation);
+
+      const guardContext: GuardContext = {
+        action: 'shell/execute',
+        summary: 'run ' + file + (args.length ? ' ' + args.join(' ') : ''),
+        risk: 'high',
+        command: normalized ?? { file, args: [...args], cwd: node.cwd },
+        details: { file, argCount: args.length },
+      };
+      await enforceToolAction(context, guardContext, { sandbox });
+
+      const cwd = normalized?.cwd ?? node.cwd;
+      const audit = context.tryGet<RsiAuditLogService>(RSI_AUDIT_LOG_SERVICE);
+      const recordOutcome = (status: string, summary: string, exitCode: number | null): void => {
+        try {
+          audit?.append({
+            kind: 'action/outcome',
+            action: 'shell/execute',
+            status,
+            summary,
+            details: { file, exitCode },
+          });
+        } catch {
+          // Audit failures must never affect the primary execution path.
+        }
+      };
+
       return new Promise<ShellOutput>((resolve, reject) => {
         const child = execFile(
           file,
           args,
           {
-            cwd: node.cwd,
+            cwd,
             maxBuffer: settings.maxBuffer,
             timeout: settings.timeoutMs,
             windowsHide: true,
@@ -74,9 +126,11 @@ export function createShellExecutor(options: Partial<ShellOptions> = {}): Execut
               const exitCode = typeof (error as { code?: unknown }).code === 'number'
                 ? (error as { code: number }).code
                 : null;
+              recordOutcome('failed', `exit ${exitCode}`, exitCode);
               reject(Object.assign(new Error(error.message), { stdout, stderr, exitCode }));
               return;
             }
+            recordOutcome('executed', 'exit 0', 0);
             resolve({ stdout: String(stdout), stderr: String(stderr), exitCode: 0 });
           },
         );

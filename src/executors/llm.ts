@@ -1,6 +1,12 @@
 import type { Context, Plugin } from '../kernel/types.js';
 import { EXECUTOR_REGISTRY_SERVICE } from '../executor/registry.js';
 import type { ExecutionContext, Executor, ExecutorRegistryService } from '../executor/types.js';
+import { canonicalizeRequestHeader, requestHeaderFingerprint } from '../rsi/request-header.js';
+import {
+  RSI_AUDIT_LOG_SERVICE,
+  type CanonicalRequestHeader,
+  type RsiAuditLogService,
+} from '../rsi/types.js';
 
 export interface LlmCallInput {
   readonly prompt: string;
@@ -13,6 +19,10 @@ export interface LlmCallInput {
 export interface LlmCallOutput {
   readonly text: string;
   readonly model: string;
+  /** Canonical `request/header` used for this call (fingerprint re-derivable). */
+  readonly requestHeader?: CanonicalRequestHeader;
+  /** sha256 hex fingerprint of the canonical request header. */
+  readonly headerFingerprint?: string;
 }
 
 /** Mock LLM service, injectable as the `llm` service. */
@@ -46,14 +56,40 @@ export function createLlmExecutor(llm: LlmService): Executor<LlmCallInput, LlmCa
   return {
     type: 'llm_call',
     failureContract: { retryable: true, maxRetries: 1, timeoutMs: 30_000 },
-    async execute(node: LlmCallInput, _context: ExecutionContext): Promise<LlmCallOutput> {
+    async execute(node: LlmCallInput, context: ExecutionContext): Promise<LlmCallOutput> {
       const result = await llm.complete({
         prompt: node.prompt,
         model: node.model,
         system: node.system,
         temperature: node.temperature,
       });
-      return { text: result.text, model: result.model };
+
+      const requestHeader = canonicalizeRequestHeader({
+        model: result.model,
+        ...(node.temperature !== undefined ? { temperature: node.temperature } : {}),
+      });
+      const headerFingerprint = requestHeaderFingerprint(requestHeader);
+
+      try {
+        const audit = context.tryGet<RsiAuditLogService>(RSI_AUDIT_LOG_SERVICE);
+        audit?.append({
+          kind: 'llm/request',
+          action: 'llm/complete',
+          status: 'recorded',
+          summary: `request header for ${requestHeader.model}`,
+          details: {
+            model: requestHeader.model,
+            headerFingerprint,
+            ...(requestHeader.temperature !== undefined
+              ? { temperature: requestHeader.temperature }
+              : {}),
+          },
+        });
+      } catch {
+        // Audit logging is best-effort: a missing or failing log never breaks the call.
+      }
+
+      return { text: result.text, model: result.model, requestHeader, headerFingerprint };
     },
   };
 }

@@ -14,6 +14,19 @@ import {
 } from '../pipeline/types.js';
 import { PipelineError } from '../pipeline/kernel.js';
 import { SCHEDULE_SERVICE, type ScheduleService } from '../finance/schedule.js';
+import { AUDIT_KINDS } from '../rsi/audit-log.js';
+import { DRILL_SCENARIOS, runRsiDrill, type DrillScenario } from '../rsi/drill.js';
+import {
+  RSI_APPROVAL_SERVICE,
+  RSI_AUDIT_LOG_SERVICE,
+  RSI_SANDBOX_POLICY_SERVICE,
+  RSI_TOOL_GUARD_SERVICE,
+  type ApprovalService,
+  type RsiAuditKind,
+  type RsiAuditLogService,
+  type SandboxPolicyService,
+  type ToolGuardService,
+} from '../rsi/types.js';
 import { ApiError, INVALID_ARGUMENT, NOT_FOUND, errorBody } from './errors.js';
 
 export interface ApiResponse {
@@ -165,6 +178,16 @@ export function createRoutes(host: PluginHostImpl): RouteDefinition[] {
   const schedules = (): ScheduleService => {
     const service = host.context.tryGet<ScheduleService>(SCHEDULE_SERVICE);
     if (!service) throw new ApiError(503, 'SERVICE_UNAVAILABLE', 'financeSchedule service is not available');
+    return service;
+  };
+  const rsiAudit = (): RsiAuditLogService => {
+    const service = host.context.tryGet<RsiAuditLogService>(RSI_AUDIT_LOG_SERVICE);
+    if (!service) throw new ApiError(503, 'SERVICE_UNAVAILABLE', 'rsiAuditLog service is not available');
+    return service;
+  };
+  const rsiPolicy = (): SandboxPolicyService => {
+    const service = host.context.tryGet<SandboxPolicyService>(RSI_SANDBOX_POLICY_SERVICE);
+    if (!service) throw new ApiError(503, 'SERVICE_UNAVAILABLE', 'rsiSandboxPolicy service is not available');
     return service;
   };
   const pipelineError = (error: unknown): never => {
@@ -343,6 +366,67 @@ export function createRoutes(host: PluginHostImpl): RouteDefinition[] {
             ...(paged.nextPageToken !== undefined ? { nextPageToken: paged.nextPageToken } : {}),
           },
         };
+      },
+    },
+    {
+      method: 'GET',
+      path: '/v1/rsi/audit',
+      handler: (request) => {
+        const auditLog = rsiAudit();
+        const kindParam = request.query.get('kind');
+        if (kindParam !== null && !AUDIT_KINDS.includes(kindParam as RsiAuditKind)) {
+          throw INVALID_ARGUMENT(`"kind" must be one of ${AUDIT_KINDS.join(', ')}`);
+        }
+        const action = request.query.get('action');
+        const limitParam = request.query.get('limit');
+        let limit = 100;
+        if (limitParam !== null) {
+          if (!/^[1-9][0-9]*$/.test(limitParam) || Number(limitParam) > 500) {
+            throw INVALID_ARGUMENT('"limit" must be an integer between 1 and 500');
+          }
+          limit = Number(limitParam);
+        }
+        const events = auditLog.list({
+          ...(kindParam !== null ? { kind: kindParam as RsiAuditKind } : {}),
+          ...(action !== null && action !== '' ? { action } : {}),
+          limit,
+        });
+        return { status: 200, body: { events, count: events.length } };
+      },
+    },
+    {
+      method: 'GET',
+      path: '/v1/rsi/policy',
+      handler: () => {
+        const policy = rsiPolicy();
+        const guard = host.context.tryGet<ToolGuardService>(RSI_TOOL_GUARD_SERVICE);
+        const approval = host.context.tryGet<ApprovalService>(RSI_APPROVAL_SERVICE);
+        return {
+          status: 200,
+          body: {
+            root: policy.root,
+            writableRoots: [...policy.writableRoots],
+            frozenPaths: [...policy.frozenPaths],
+            allowedCommands: policy.allowedCommands === null ? null : [...policy.allowedCommands],
+            guardRules: guard ? guard.listRules().map((rule) => ({ name: rule.name })) : [],
+            approvers: approval ? approval.responderCount() : 0,
+          },
+        };
+      },
+    },
+    {
+      method: 'POST',
+      path: '/v1/rsi/drill',
+      handler: async (request) => {
+        const body = asObject(request.body, 'request body');
+        const scenario = requireString(body.scenario, 'scenario', 64);
+        if (!DRILL_SCENARIOS.includes(scenario as DrillScenario)) {
+          throw INVALID_ARGUMENT(`"scenario" must be one of ${DRILL_SCENARIOS.join(', ')}`);
+        }
+        rsiAudit();
+        rsiPolicy();
+        const result = await runRsiDrill(host.context, scenario as DrillScenario);
+        return { status: 200, body: result };
       },
     },
   ];

@@ -1,0 +1,30 @@
+@baseUrl = http://localhost:8080
+@token = {{$dotenv API_TOKEN}}
+
+### Case: normal - run the frozen write drill - 200
+# @name runRsiDrillFrozenWrite
+POST {{baseUrl}}/v1/rsi/drill
+Authorization: Bearer {{token}}
+Content-Type: application/json
+Accept: application/json
+
+{
+  "scenario": "frozen-write"
+}
+
+# Expected-Status: 200
+# Expected-Body: {"scenario":"frozen-write","outcome":"blocked","code":"FROZEN_PATH","message":"write target is inside a frozen path","auditEventIds":["evt-1","evt-2","evt-3"],"details":{"path":"/workspace/tests/anchors/manifest.json"}}
+
+### Case: error - unknown drill scenario - 400
+# @name runRsiDrillUnknownScenario
+POST {{baseUrl}}/v1/rsi/drill
+Authorization: Bearer {{token}}
+Content-Type: application/json
+Accept: application/json
+
+{
+  "scenario": "rm-rf"
+}
+
+# Expected-Status: 400
+# Expected-Body: {"error":{"code":"INVALID_ARGUMENT","message":"\"scenario\" must be one of frozen-write, outside-write, allowed-write, shell-unapproved, header-fingerprint"}}

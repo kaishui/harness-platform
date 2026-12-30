@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createHost } from '../src/kernel/plugin-host.js';
-import type { Context } from '../src/kernel/types.js';
+import type { Context, Plugin } from '../src/kernel/types.js';
 import {
   createExecutorRegistryPlugin,
   EXECUTOR_REGISTRY_SERVICE,
@@ -9,6 +9,24 @@ import type { Executor, ExecutorRegistryService } from '../src/executor/types.js
 import { createHttpExecutorPlugin } from '../src/executors/http.js';
 import { createLlmExecutorPlugin, createMockLlmPlugin } from '../src/executors/llm.js';
 import { createShellExecutorPlugin } from '../src/executors/shell.js';
+import { createSandboxPolicyPlugin } from '../src/rsi/sandbox-policy.js';
+import { RSI_TOOL_GUARD_SERVICE, type ToolGuardService } from '../src/rsi/types.js';
+
+/** Inline guard that allows every action; required because executors fail closed without one. */
+function allowGuardPlugin(): Plugin {
+  return {
+    name: 'test-allow-guard',
+    inject: [],
+    apply(ctx: Context) {
+      const guard: ToolGuardService = {
+        addRule: () => () => undefined,
+        evaluate: () => ({ action: 'allow', reason: 'test', guard: 'test-allow-guard' }),
+        listRules: () => [{ name: 'test-allow-guard' }],
+      };
+      ctx.provide(RSI_TOOL_GUARD_SERVICE, guard);
+    },
+  };
+}
 
 function makeExecutor(type: string): Executor {
   return {
@@ -145,11 +163,18 @@ describe('executor implementations', () => {
 
   it('shell runs a command and returns stdout/stderr', async () => {
     const { host, registry } = loadRegistry();
-    host.load(createShellExecutorPlugin());
+    host.load([createSandboxPolicyPlugin(), allowGuardPlugin(), createShellExecutorPlugin()]);
     const executor = registry.get('shell');
+    expect(executor).toBeDefined();
     const output = await executor?.execute(
       { command: process.execPath, args: ['-e', 'console.log("hello-shell")'] },
-      { workflowId: 'w', nodeId: 'n', inputs: {}, get: <T>() => undefined as T, tryGet: <T>() => undefined as T },
+      {
+        workflowId: 'w',
+        nodeId: 'n',
+        inputs: {},
+        get: <T>(name: string) => host.context.get<T>(name),
+        tryGet: <T>(name: string) => host.context.tryGet<T>(name),
+      },
     );
     expect(output).toMatchObject({ stdout: 'hello-shell\n', stderr: '', exitCode: 0 });
   });

@@ -7,6 +7,7 @@ import { createMockLlmPlugin, createLlmExecutorPlugin } from './executors/llm.js
 import { createShellExecutorPlugin } from './executors/shell.js';
 import { createWorkflowEnginePlugin } from './workflow/engine.js';
 import { WORKFLOW_SERVICE, type WorkflowDefinition, type WorkflowEngineService } from './workflow/types.js';
+import { createRsiCorePlugin, createDevApproverPlugin } from './rsi/rsi-plugin.js';
 
 /** Demo DAG: http_request -> llm_call -> shell. */
 export const demoWorkflow: WorkflowDefinition = {
@@ -50,6 +51,9 @@ async function main(): Promise<void> {
     createMockLlmPlugin(),
     createLlmExecutorPlugin(),
     createShellExecutorPlugin(),
+    // Dev demo: mount the P0 RSI core plus the explicit dev approver (auto-allow).
+    createRsiCorePlugin(),
+    createDevApproverPlugin(),
   ]);
   const registry = host.context.get<ExecutorRegistryService>(EXECUTOR_REGISTRY_SERVICE);
   console.log('Loaded executors:', registry.list().map((entry) => entry.type).join(', '));

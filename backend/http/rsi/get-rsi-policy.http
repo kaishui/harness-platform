@@ -1,0 +1,20 @@
+@baseUrl = http://localhost:8080
+@token = {{$dotenv API_TOKEN}}
+
+### Case: normal - get RSI sandbox and guard policy - 200
+# @name getRsiPolicyNormal
+GET {{baseUrl}}/v1/rsi/policy
+Authorization: Bearer {{token}}
+Accept: application/json
+
+# Expected-Status: 200
+# Expected-Body: {"root":"/workspace","writableRoots":["/workspace/doc"],"frozenPaths":["/workspace/src/kernel"],"allowedCommands":null,"guardRules":[{"name":"builtin:frozen-write-deny"}],"approvers":0}
+
+### Case: error - policy service unavailable - 503
+# @name getRsiPolicyUnavailable
+GET {{baseUrl}}/v1/rsi/policy
+Authorization: Bearer {{token}}
+Accept: application/json
+
+# Expected-Status: 503
+# Expected-Body: {"error":{"code":"SERVICE_UNAVAILABLE","message":"rsiSandboxPolicy service is not available"}}

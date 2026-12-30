@@ -1,0 +1,20 @@
+@baseUrl = http://localhost:8080
+@token = {{$dotenv API_TOKEN}}
+
+### Case: normal - list recent RSI audit events - 200
+# @name listRsiAuditNormal
+GET {{baseUrl}}/v1/rsi/audit?limit=10
+Authorization: Bearer {{token}}
+Accept: application/json
+
+# Expected-Status: 200
+# Expected-Body: {"events":[{"seq":1,"id":"evt-1","at":"2026-12-31T00:00:00.000Z","kind":"sandbox/decision","action":"file/write","status":"blocked","summary":"write target is inside a frozen path","details":{"code":"FROZEN_PATH","path":"/workspace/tests/anchors/manifest.json"}}],"count":1}
+
+### Case: error - invalid audit kind filter - 400
+# @name listRsiAuditInvalidKind
+GET {{baseUrl}}/v1/rsi/audit?kind=bogus
+Authorization: Bearer {{token}}
+Accept: application/json
+
+# Expected-Status: 400
+# Expected-Body: {"error":{"code":"INVALID_ARGUMENT","message":"\"kind\" must be one of llm/request, sandbox/decision, guard/decision, approval/request, approval/decision, action/outcome"}}

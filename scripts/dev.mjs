@@ -9,7 +9,11 @@ const bin = (name) => resolve(root, 'node_modules', '.bin', process.platform ===
 
 execFileSync(bin('tsc'), ['-p', resolve(root, 'tsconfig.json')], { stdio: 'inherit', cwd: root });
 const children = [
-  spawn(process.execPath, [resolve(root, 'dist', 'src', 'backend', 'server.js')], { stdio: 'inherit', cwd: root, env: { ...process.env } }),
+  spawn(process.execPath, [resolve(root, 'dist', 'src', 'backend', 'server.js')], {
+    stdio: 'inherit',
+    cwd: root,
+    env: { ...process.env, RSI_APPROVER: process.env.RSI_APPROVER ?? 'dev' },
+  }),
   spawn(bin('vite'), ['--config', resolve(root, 'web', 'vite.config.ts')], { stdio: 'inherit', cwd: root }),
 ];
 const stop = () => {
