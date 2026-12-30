@@ -187,7 +187,10 @@ export async function loadCloudAuditWithStatus(
       .limit(Math.max(1, Math.min(limit, 500)));
     if (error) return { events: [], error: error.message ?? error.code ?? 'cloud query failed' };
     const rows = Array.isArray(data) ? (data as CloudAuditRow[]) : [];
-    return { events: rows.map(rowToAuditEvent).reverse() };
+    // 按发生时间升序；同一秒内的事件再用 seq 稳定排序，避免云端乱序展示。
+    const events = rows.map(rowToAuditEvent);
+    events.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : a.seq - b.seq));
+    return { events };
   } catch (error) {
     return { events: [], error: error instanceof Error ? error.message : String(error) };
   }

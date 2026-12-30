@@ -1,221 +1,178 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { api, ApiError, type ExecutorInfo, type NodeRunResult, type PipelineRun, type WorkflowRun } from './api';
-import { SAMPLE_ARTICLE, SAMPLE_FIN_REPORT, SAMPLE_PARALLEL, SAMPLE_WORKFLOW } from './samples';
-import RsiConsole from './RsiConsole';
+import { BrandMark, Icon, type IconName } from './icons';
+import { useRsiConsole } from './use-rsi-console';
+import RsiOverview from './views/RsiOverview';
+import RsiDrills from './views/RsiDrills';
+import RsiAudit from './views/RsiAudit';
+import Workflows from './views/Workflows';
 
-const STATUS_LABEL: Record<string, string> = {
-  succeeded: '成功',
-  failed: '失败',
-  skipped: '跳过',
-  partial: '部分成功',
-  running: '运行中',
-};
+type ViewId = 'overview' | 'drills' | 'audit' | 'workflows';
 
-function formatTime(iso?: string): string {
-  if (!iso) return '-';
-  return new Date(iso).toLocaleTimeString('zh-CN', { hour12: false });
+interface ViewMeta {
+  id: ViewId;
+  label: string;
+  icon: IconName;
+  title: string;
+  desc: string;
 }
 
-function truncate(value: unknown): string {
-  const text = typeof value === 'string' ? value : JSON.stringify(value, null, 2);
-  return text.length > 600 ? `${text.slice(0, 600)}…` : text;
+const VIEWS: ViewMeta[] = [
+  {
+    id: 'overview',
+    label: '概览',
+    icon: 'overview',
+    title: '系统姿态总览',
+    desc: '一眼看清当前策略边界、门禁状态与最近的安全动作。',
+  },
+  {
+    id: 'drills',
+    label: '演练',
+    icon: 'target',
+    title: '安全演练',
+    desc: '模拟越界写入、未审批命令等动作，验证沙箱、守卫与审批的拦截效果。',
+  },
+  {
+    id: 'audit',
+    label: '审计事件',
+    icon: 'list',
+    title: '审计事件',
+    desc: '每一次沙箱裁决、守卫裁决与动作结果都留痕，可与云端历史对照。',
+  },
+  {
+    id: 'workflows',
+    label: '工作流',
+    icon: 'terminal',
+    title: '工作流运行台',
+    desc: '内核只管插件生命周期；Executor 与 Workflow 均可插拔，卸载即精确回滚。',
+  },
+];
+
+/** 从 location.hash 读取视图（#/overview、#/drills…），非法值回落到概览。 */
+function readView(): ViewId {
+  const raw = window.location.hash.replace(/^#\/?/, '').split('?')[0];
+  return VIEWS.some((view) => view.id === raw) ? (raw as ViewId) : 'overview';
 }
 
 export default function App(): JSX.Element {
-  const [executors, setExecutors] = useState<ExecutorInfo[]>([]);
-  const [executorError, setExecutorError] = useState<string | null>(null);
-  const [source, setSource] = useState<string>(() => JSON.stringify(SAMPLE_WORKFLOW, null, 2));
-  const [run, setRun] = useState<WorkflowRun | null>(null);
-  const [runError, setRunError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [pipelineRun, setPipelineRun] = useState<PipelineRun | null>(null);
-  const [pipelineError, setPipelineError] = useState<string | null>(null);
-
-  const refreshExecutors = useCallback(async () => {
-    try {
-      const { executors: list } = await api.listExecutors();
-      setExecutors(list);
-      setExecutorError(null);
-    } catch (error) {
-      setExecutorError(error instanceof Error ? error.message : String(error));
-    }
-  }, []);
+  const [view, setView] = useState<ViewId>(readView);
+  const rsi = useRsiConsole();
 
   useEffect(() => {
-    void refreshExecutors();
-  }, [refreshExecutors]);
+    const onHashChange = (): void => setView(readView());
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
 
-  const runWorkflow = async (): Promise<void> => {
-    setBusy(true);
-    setRunError(null);
-    try {
-      let payload: unknown;
-      try {
-        payload = JSON.parse(source);
-      } catch {
-        throw new Error('请求体不是合法 JSON，请检查编辑器内容');
-      }
-      const started = await api.runWorkflow(payload);
-      setRun(started);
-      // Poll until the run reaches a terminal state (the POST returns the live snapshot).
-      let current = started;
-      for (let i = 0; i < 40 && current.status === 'running'; i++) {
-        await new Promise((resolve) => setTimeout(resolve, 250));
-        current = await api.getWorkflow(started.id);
-        setRun(current);
-      }
-      await refreshExecutors();
-    } catch (error) {
-      if (error instanceof ApiError) setRunError(`${error.code} (${error.status}): ${error.message}`);
-      else setRunError(error instanceof Error ? error.message : String(error));
-    } finally {
-      setBusy(false);
-    }
-  };
+  const meta = useMemo(() => VIEWS.find((item) => item.id === view) ?? VIEWS[0], [view]);
 
-  const nodes = useMemo<NodeRunResult[]>(() => (run ? Object.values(run.nodes) : []), [run]);
+  useEffect(() => {
+    document.title = `${meta.label} · RSI 审计台`;
+    window.scrollTo({ top: 0 });
+  }, [meta]);
 
-  const runFixedReport = async (): Promise<void> => {
-    setBusy(true);
-    setPipelineError(null);
-    try {
-      const started = await api.runPipeline('monthly-fin-report');
-      setPipelineRun(started);
-      await refreshExecutors();
-    } catch (error) {
-      if (error instanceof ApiError) setPipelineError(`${error.code} (${error.status}): ${error.message}`);
-      else setPipelineError(error instanceof Error ? error.message : String(error));
-    } finally {
-      setBusy(false);
-    }
-  };
+  const navigate = useCallback((id: ViewId): void => {
+    if (window.location.hash !== `#/${id}`) window.location.hash = `#/${id}`;
+    setView(id);
+  }, []);
+
+  const approvers = rsi.policy?.approvers ?? null;
 
   return (
-    <div className="app">
-      <header>
-        <h1>Harness <span>Everything is a Plugin</span></h1>
-        <p className="subtitle">内核只管插件生命周期；Executor、Workflow 都是可插拔的。卸载插件即精确回滚。</p>
-      </header>
+    <div className="shell">
+      <aside className="sidebar">
+        <a className="brand" href="#/overview" onClick={() => setView('overview')} aria-label="RSI 审计台 · 概览">
+          <BrandMark size={36} />
+          <span className="brand-text">
+            <span className="brand-name">RSI 审计台</span>
+            <span className="brand-sub">Runtime Safety Inspector</span>
+          </span>
+        </a>
 
-      <main>
-        <section className="panel">
-          <div className="panel-head">
-            <h2>已注册 Executor</h2>
-            <button type="button" onClick={() => void refreshExecutors()}>刷新</button>
+        <nav className="nav" aria-label="主导航">
+          {VIEWS.map((item) => {
+            const active = view === item.id;
+            return (
+              <a
+                key={item.id}
+                href={`#/${item.id}`}
+                className={`nav-item${active ? ' active' : ''}`}
+                aria-current={active ? 'page' : undefined}
+                onClick={() => setView(item.id)}
+              >
+                <Icon name={item.icon} size={17} />
+                <span>{item.label}</span>
+                {item.id === 'audit' && rsi.events.length > 0 && <span className="nav-badge">{rsi.events.length}</span>}
+              </a>
+            );
+          })}
+        </nav>
+
+        <div className="sidebar-foot">
+          <div className="foot-title">运行姿态</div>
+          <div className="foot-row">
+            <span
+              className={`dot ${approvers === null ? 'warn' : approvers === 0 ? 'bad' : 'ok'}`}
+              aria-hidden="true"
+            />
+            <span>审批门禁</span>
+            <strong>{approvers === null ? '加载中' : approvers === 0 ? '无回答方' : `${approvers} 个回答方`}</strong>
           </div>
-          {executorError && <div className="error">加载失败：{executorError}</div>}
-          {executors.length === 0 && !executorError && <div className="muted">暂无 Executor（检查后端是否启动）</div>}
-          <ul className="executors">
-            {executors.map((executor) => (
-              <li key={executor.type}>
-                <code>{executor.type}</code>
-                <span className="tag">
-                  retryable={String(executor.failureContract.retryable)} · maxRetries={executor.failureContract.maxRetries} · timeout=
-                  {executor.failureContract.timeoutMs}ms
-                </span>
-              </li>
-            ))}
-          </ul>
-        </section>
+          <div className="foot-row">
+            <span className={`dot ${rsi.cloud.enabled ? 'ok' : 'warn'}`} aria-hidden="true" />
+            <span>云数据库</span>
+            <strong>{rsi.cloud.enabled ? '已启用' : '未启用'}</strong>
+          </div>
+          <div className="foot-row">
+            <span className={`dot ${rsi.policy ? 'ok' : 'warn'}`} aria-hidden="true" />
+            <span>冻结边界</span>
+            <strong>{rsi.policy ? `${rsi.policy.frozenPaths.length} 条` : '加载中'}</strong>
+          </div>
+        </div>
+      </aside>
 
-        <section className="panel">
-          <div className="panel-head">
-            <h2>运行 Workflow</h2>
-            <div className="actions">
-              <button type="button" onClick={() => setSource(JSON.stringify(SAMPLE_WORKFLOW, null, 2))}>SAMPLE_WORKFLOW</button>
-              <button type="button" onClick={() => setSource(JSON.stringify(SAMPLE_PARALLEL, null, 2))}>SAMPLE_PARALLEL</button>
-              <button type="button" onClick={() => setSource(JSON.stringify(SAMPLE_ARTICLE, null, 2))}>写技术入门文章</button>
-              <button type="button" onClick={() => setSource(JSON.stringify(SAMPLE_FIN_REPORT, null, 2))}>金融固定报表</button>
+      <div className="main-col">
+        <header className="topbar">
+          <div className="topbar-title">
+            <div className="eyebrow">
+              <Icon name={meta.icon} size={13} />
+              RSI 审计台
+              <span className="sep" aria-hidden="true">
+                /
+              </span>
+              {meta.label}
             </div>
+            <h1>{meta.title}</h1>
+            <p className="topbar-desc">{meta.desc}</p>
           </div>
-          <textarea
-            aria-label="workflow definition"
-            value={source}
-            onChange={(event) => setSource(event.target.value)}
-            spellCheck={false}
-            rows={18}
-          />
-          <div className="actions">
-            <button type="button" className="primary" disabled={busy} onClick={() => void runWorkflow()}>
-              {busy ? '运行中…' : 'POST /v1/workflows/run'}
-            </button>
-            <button type="button" className="primary" disabled={busy} onClick={() => void runFixedReport()}>
-              {busy ? '运行中…' : 'POST /v1/pipelines/monthly-fin-report/run'}
-            </button>
+          <div className="topbar-status">
+            {approvers !== null ? (
+              <span
+                className={`pill ${approvers === 0 ? 'bad' : 'ok'}`}
+                title="审批回答方数量：无回答方时高风险动作 fail-closed"
+              >
+                <i className="pill-dot" aria-hidden="true" />
+                审批回答方 {approvers}
+              </span>
+            ) : (
+              <span className="pill">
+                <i className="pill-dot" aria-hidden="true" />
+                策略加载中
+              </span>
+            )}
+            <span className={`pill ${rsi.cloud.enabled ? 'ok' : 'warn'}`} title={rsi.cloud.reason}>
+              <i className="pill-dot" aria-hidden="true" />
+              云数据库 {rsi.cloud.enabled ? '已启用' : '未启用'}
+            </span>
           </div>
-          {runError && <div className="error">{runError}</div>}
-          {pipelineError && <div className="error">{pipelineError}</div>}
-          {pipelineRun && (
-            <div className="pipeline-run">
-              <div className="status">{pipelineRun.status} · {pipelineRun.id} · {pipelineRun.runId} · {pipelineRun.batchId}</div>
-              <table>
-                <thead>
-                  <tr>
-                    <th>节点</th>
-                    <th>状态</th>
-                    <th>outputSha256</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {Object.values(pipelineRun.nodes).map((node) => (
-                    <tr key={node.nodeId}>
-                      <td><code>{node.nodeId}</code></td>
-                      <td><span className={`status ${node.status}`}>{node.status}</span></td>
-                      <td><code>{(node.outputSha256 ?? '').slice(0, 16)}</code></td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-              {pipelineRun.error && <div className="error">{pipelineRun.error}</div>}
-            </div>
-          )}
-        </section>
+        </header>
 
-        <section className="panel wide">
-          <div className="panel-head">
-            <h2>运行结果</h2>
-            {run && <span className={`status ${run.status}`}>{STATUS_LABEL[run.status] ?? run.status} · {run.id}</span>}
-          </div>
-          {!run && <div className="muted">尚未运行</div>}
-          {run && (
-            <>
-              {run.error && <div className="error">{run.error}</div>}
-              <table>
-                <thead>
-                  <tr>
-                    <th>节点</th>
-                    <th>type</th>
-                    <th>状态</th>
-                    <th>尝试次数</th>
-                    <th>开始</th>
-                    <th>结束</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {nodes.map((node) => (
-                    <tr key={node.nodeId}>
-                      <td><code>{node.nodeId}</code></td>
-                      <td><code>{node.type}</code></td>
-                      <td><span className={`status ${node.status}`}>{STATUS_LABEL[node.status] ?? node.status}</span></td>
-                      <td>{node.attempts}</td>
-                      <td>{formatTime(node.startedAt)}</td>
-                      <td>{formatTime(node.finishedAt)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-              {nodes.map((node) => (
-                <details key={node.nodeId} open={node.nodeId === nodes[0]?.nodeId}>
-                  <summary><code>{node.nodeId}</code> 输出{node.error ? ` · ${node.error}` : ''}</summary>
-                  <pre>{truncate(node.output ?? node.error ?? '')}</pre>
-                </details>
-              ))}
-            </>
-          )}
-        </section>
-
-        <RsiConsole />
-      </main>
+        <main className="content">
+          {view === 'overview' && <RsiOverview rsi={rsi} onOpenAudit={() => navigate('audit')} />}
+          {view === 'drills' && <RsiDrills rsi={rsi} />}
+          {view === 'audit' && <RsiAudit rsi={rsi} />}
+          {view === 'workflows' && <Workflows />}
+        </main>
+      </div>
     </div>
   );
 }
