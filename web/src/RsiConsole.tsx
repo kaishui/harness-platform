@@ -7,7 +7,7 @@ import {
   type RsiDrillScenario,
   type RsiPolicy,
 } from './api';
-import { getRsiCloudState, mirrorAuditEvents } from './rsi-cloud';
+import { getRsiCloudState, loadCloudAuditWithStatus, mirrorAuditEvents } from './rsi-cloud';
 
 interface DrillOption {
   scenario: RsiDrillScenario;
@@ -87,6 +87,13 @@ export default function RsiConsole(): JSX.Element {
   const [auditLoading, setAuditLoading] = useState(true);
   const [kindFilter, setKindFilter] = useState('');
 
+  const [mirrorNote, setMirrorNote] = useState<string | null>(null);
+  const [mirrorFailed, setMirrorFailed] = useState(false);
+
+  const [cloudEvents, setCloudEvents] = useState<RsiAuditEvent[] | null>(null);
+  const [cloudError, setCloudError] = useState<string | null>(null);
+  const [cloudLoading, setCloudLoading] = useState(false);
+
   const refreshPolicy = useCallback(async (): Promise<void> => {
     setPolicyLoading(true);
     setPolicyError(null);
@@ -122,17 +129,44 @@ export default function RsiConsole(): JSX.Element {
     void refreshAudit(kindFilter);
   }, [refreshAudit, kindFilter]);
 
+  const refreshCloudAudit = useCallback(async (): Promise<void> => {
+    setCloudLoading(true);
+    setCloudError(null);
+    try {
+      const result = await loadCloudAuditWithStatus(AUDIT_LIMIT);
+      if (result.error) {
+        setCloudError(result.error);
+        setCloudEvents(null);
+      } else {
+        setCloudEvents(result.events);
+      }
+    } catch (error) {
+      setCloudError(formatError(error));
+      setCloudEvents(null);
+    } finally {
+      setCloudLoading(false);
+    }
+  }, []);
+
   const runDrill = async (scenario: RsiDrillScenario): Promise<void> => {
     setActiveDrill(scenario);
     setDrillError(null);
     setDrillResult(null);
+    setMirrorNote(null);
+    setMirrorFailed(false);
     try {
       const result = await api.runRsiDrill(scenario);
       setDrillResult(result);
-      // 演练会写入审计事件，随后刷新列表并尝试镜像到云端（未开通时为空操作）。
+      // 演练会写入审计事件，随后刷新列表并镜像到云端（云未启用时为空操作）。
       const fresh = await refreshAudit(kindFilter);
       if (fresh && fresh.length > 0) {
-        await mirrorAuditEvents(fresh);
+        const mirrored = await mirrorAuditEvents(fresh);
+        if (mirrored.error) {
+          setMirrorFailed(true);
+          setMirrorNote(`云端镜像失败：${mirrored.error}`);
+        } else if (mirrored.mirrored > 0) {
+          setMirrorNote(`已镜像 ${mirrored.mirrored} 条审计事件到云端`);
+        }
       }
     } catch (error) {
       setDrillError(formatError(error));
@@ -334,9 +368,18 @@ export default function RsiConsole(): JSX.Element {
             <button type="button" disabled={auditLoading} onClick={() => void refreshAudit(kindFilter)}>
               {auditLoading ? '刷新中…' : '刷新'}
             </button>
+            <button
+              type="button"
+              disabled={!cloud.enabled || cloudLoading}
+              title={cloud.enabled ? '从云数据库 rsi_audit_events 读取最近审计事件' : cloud.reason}
+              onClick={() => void refreshCloudAudit()}
+            >
+              {cloudLoading ? '加载云端中…' : '加载云端'}
+            </button>
           </div>
         </div>
         {auditError && <div className="error">审计事件加载失败：{auditError}</div>}
+        {mirrorNote && <div className={mirrorFailed ? 'error' : 'muted'}>{mirrorNote}</div>}
         {events.length === 0 && !auditError && !auditLoading && (
           <div className="muted">暂无审计事件，先点上方演练按钮</div>
         )}
@@ -388,6 +431,73 @@ export default function RsiConsole(): JSX.Element {
           </table>
         )}
       </div>
+
+      {/* 4. 云端审计事件 */}
+      {cloudError && (
+        <div className="rsi-block">
+          <div className="error">云端审计加载失败：{cloudError}</div>
+        </div>
+      )}
+      {cloudEvents !== null && !cloudError && (
+        <div className="rsi-block">
+          <div className="panel-head">
+            <h3>
+              云端审计事件 <span className="tag">rsi_audit_events · {cloudEvents.length} 条</span>
+            </h3>
+            <button type="button" disabled={cloudLoading} onClick={() => void refreshCloudAudit()}>
+              {cloudLoading ? '加载云端中…' : '刷新云端'}
+            </button>
+          </div>
+          {cloudEvents.length === 0 ? (
+            <div className="muted">云端暂无审计事件，先在本地演练一次</div>
+          ) : (
+            <table className="rsi-table">
+              <thead>
+                <tr>
+                  <th>seq</th>
+                  <th>时间</th>
+                  <th>kind</th>
+                  <th>action</th>
+                  <th>status</th>
+                  <th>summary</th>
+                </tr>
+              </thead>
+              <tbody>
+                {cloudEvents.map((event, index) => (
+                  <Fragment key={`cloud-${event.at}-${event.id}-${index}`}>
+                    <tr>
+                      <td>{event.seq}</td>
+                      <td>{formatLocalTime(event.at)}</td>
+                      <td>
+                        <code title={kindLabel(event.kind)}>{event.kind}</code>
+                      </td>
+                      <td>
+                        <code>{event.action}</code>
+                      </td>
+                      <td>
+                        <span className={auditStatusClass(event.status)}>{event.status}</span>
+                      </td>
+                      <td>{event.summary}</td>
+                    </tr>
+                    {event.details && (
+                      <tr className="rsi-detail-row">
+                        <td colSpan={6}>
+                          <details>
+                            <summary>
+                              details · <code>{event.id}</code>
+                            </summary>
+                            <pre>{JSON.stringify(event.details, null, 2)}</pre>
+                          </details>
+                        </td>
+                      </tr>
+                    )}
+                  </Fragment>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+      )}
     </section>
   );
 }

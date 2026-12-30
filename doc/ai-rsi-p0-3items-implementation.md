@@ -18,7 +18,7 @@
 | 端到端集成测试 | ✅ 15 用例 | `tests/rsi-p0.test.ts` |
 | 全量验证 | ✅ `pnpm test` 188/188、`pnpm typecheck`、`pnpm check:http`、`pnpm build`、`pnpm build:web` 全绿 | — |
 | WorkBuddy 托管发布 | ✅ 已上线 | `https://rsi-audit-console.app.workbuddy.host/?sharecode=A5VAWNGUF6`（`verified: true`） |
-| WorkBuddy 云数据库 | ⏳ 待用户确认开通 | 两次 `activate` 的确认卡片均被关闭（`cancelled`），按托管方规则先用本地实现（JSONL 落盘 + 控制台云同步开关预留） |
+| WorkBuddy 云数据库 | ✅ 已开通并接入 | `wbapp_2yEToPqCnHoGkcmmU1ra6a` 环境 `normal / assigned`；表 `rsi_audit_events` + RLS + 受控追加函数 `rsi_append_audit_event`；前端 SDK 镜像与云端读取已验证（见 §4） |
 
 **执行方式**：3 个并行子 Agent 分别实现 ①②③（文件互不重叠，仅依赖先写好的公共契约 `src/rsi/types.ts` / `errors.ts` / `enforce.ts`），集成方完成装配、路由、契约、测试、前端审计台与发布。
 
@@ -166,29 +166,35 @@ shell.execute / write_file.execute
 - **线上验证**：`GET /v1/rsi/policy` 返回 4 条内置守卫规则、`approvers: 0`；`POST /v1/rsi/drill {"scenario":"frozen-write"}` 返回 `blocked / FROZEN_PATH` 并生成审计事件 `evt-1`、`evt-2`；首页 200。
 - **踩坑记录**：前两次发布 `SITES_START_FAILED`——进程已起但 3000 端口无监听。原因是启动环境未拿到 `PORT`，服务回退到 8080。修复：启动命令显式 `PORT=${PORT:-3000}`、`PORT` 解析容忍空串/非法值、启动诊断写 stderr；第三次发布成功。
 - **线上安全姿态**：托管环境不设 `RSI_APPROVER` → `approvers: 0` → `shell` 与自改补丁默认 `unavailable`（fail-closed）；`write_file` 仅可写 `doc/docs/artifacts/tmp`；冻结路径硬拒。前端审计台可一键演练并观察阻断结果。
-- **持久化**：审计事件落沙箱内 `tmp/rsi-audit.jsonl`（`RSI_AUDIT_LOG` 可覆盖）。**WorkBuddy 云数据库尚未开通**：两次 `activate` 的确认卡片均被关闭（`cancelled`，`useLocalImplementation: true`），按托管方规则继续本地实现；前端 `web/src/rsi-cloud.ts` 已留好云同步开关（当前 `enabled: false`，不发任何请求），控制台显示「云数据库未开通」徽标。
+- **持久化**：本地审计事件落沙箱内 `tmp/rsi-audit.jsonl`（`RSI_AUDIT_LOG` 可覆盖）；**云数据库已于 2026-12-31 开通并接入**（见下方「云数据库接入记录」）。
 
-**云数据库接入清单（确认开通后执行）**：
+**云数据库接入记录（2026-12-31 已开通并验证）**：
 
-1. 在 WorkBuddy 确认卡片点「确认」完成 `activate`，拿到 `publicConfig`（`endpoint` / `publishableKey` / `oauthRelayBaseUrl`）；
-2. 用云服务 MCP 工具建表并开 RLS（仅追加审计表）：
-   ```sql
-   CREATE TABLE rsi_audit_events (
-     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-     event_id TEXT UNIQUE NOT NULL,
-     seq BIGINT NOT NULL,
-     kind TEXT NOT NULL,
-     action TEXT NOT NULL,
-     status TEXT NOT NULL,
-     summary TEXT NOT NULL,
-     details JSONB,
-     occurred_at TIMESTAMPTZ NOT NULL,
-     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
-   )
-   ```
-   `ENABLE ROW LEVEL SECURITY` + `GRANT SELECT, INSERT TO anon, authenticated` + `SELECT USING (true)` / `INSERT WITH CHECK (true)`（审计表无更新、无删除策略）；
-3. `web/src/rsi-cloud.ts` 接入 `@tencent-ai/workbuddy-cloud-sdk` 的 `createWorkBuddyCloud`，实现 `mirrorAuditEvents`（按 `event_id` 去重写入）与 `loadCloudAudit`（读最近 N 条）；
-4. 重新 `pnpm build:web` 并用同一 `directory` 重新发布（保留同一分享链接与云服务 Origin）。
+- **环境**：应用「RSI 审计台」`wbapp_2yEToPqCnHoGkcmmU1ra6a`，`activated: true`、`billingStatus: normal`、`provisionStatus: assigned`；`publicConfig.endpoint = https://rsi-audit-console.app.workbuddy.host`、`oauthRelayBaseUrl = https://www.workbuddy.cn/v2/as/genie-baas/oauth`、`publishableKey` 为应用公开键（前端代码内使用，不含任何私钥）。
+- **数据表 `rsi_audit_events`**（append-only、公开只读）：
+  ```sql
+  CREATE TABLE public.rsi_audit_events (
+    id          BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    event_key   TEXT NOT NULL UNIQUE,   -- 幂等键：`${at}|${id}`，跨重启 evt-N 重号也不撞键
+    event_id    TEXT NOT NULL,
+    seq         BIGINT NOT NULL,
+    kind        TEXT NOT NULL,
+    action      TEXT NOT NULL,
+    status      TEXT NOT NULL,
+    summary     TEXT NOT NULL,
+    details     JSONB,
+    occurred_at TIMESTAMPTZ NOT NULL,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+  )
+  ```
+  RLS 已开启；仅一条 `SELECT` 策略 `rsi_audit_events_read_all`（`TO anon, authenticated USING (true)`）+ `GRANT SELECT`；**不向 `anon` 授予表写权限**，无 UPDATE / DELETE 策略。
+- **受控写入函数 `rsi_append_audit_event(...)`**：`SECURITY DEFINER`（`SET search_path = public`），校验 `event_key`/`event_id`/`action`/`status`/`summary` 长度、`seq > 0`、`kind` 六类白名单、`details` ≤ 16KB，`INSERT ... ON CONFLICT (event_key) DO NOTHING` 返回是否新插入（幂等）；`REVOKE ALL FROM PUBLIC` 后仅 `GRANT EXECUTE TO anon, authenticated`。
+- **前端接入**（`web/src/rsi-cloud.ts`、`web/src/RsiConsole.tsx`）：
+  - SDK 以官方 IIFE 构建（`@tencent-ai/workbuddy-cloud-sdk@dev` 包内 `lib/index.global.js`，含 LICENSE）随应用静态托管在 `web/public/vendor/workbuddy-cloud-sdk.global.js`——本机 `npm`/`pnpm install` 不可达、`cdn.jsdelivr.net` 被网络拦截，故不依赖构建期安装与运行时 CDN；`index.html` 通过 `<script src="/vendor/...">` 加载，全局 `WorkBuddyCloud.createWorkBuddyCloud({ endpoint, oauthRelayBaseUrl, publishableKey })` 初始化一次。
+  - `mirrorAuditEvents(events)`：逐条调用 `rsi_append_audit_event`，本页已镜像事件跳过；`loadCloudAuditWithStatus(limit)`：按 `occurred_at` 倒序取最近 N 条再升序返回。
+  - 控制台：云状态徽标显示「已启用」；演练后自动镜像并提示「已镜像 N 条审计事件到云端」或失败原因；新增「加载云端」按钮与「云端审计事件」表格（`rsi_audit_events · N 条`）。
+- **验证结果**：用官方 SDK 做真实往返——`rpc` 追加返回 `true`、重复追加返回 `false`（幂等）、`select` 读回整行、非法 `kind` 返回 `DATABASE_22023 / invalid kind`、直接 `insert` 表被拒 `DATABASE_42501 / permission denied`；线上页面加载 SDK 后「加载云端」按钮可用并成功展示云端事件；验证用测试行已按 `event_key` 精确删除。
+- **已知限制**：无登录体系，表为「公开只读 + 受控追加」；如需按用户隔离或限制读取范围，后续接入 `cloud.auth` 并补 `owner_id` 策略。
 
 ---
 

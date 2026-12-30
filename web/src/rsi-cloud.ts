@@ -1,49 +1,200 @@
 /**
- * 云数据库同步的抽象层（RSI 审计事件 → WorkBuddy 云数据库 `rsi_audit_events`）。
+ * RSI 审计事件的 WorkBuddy 云数据库同步层。
  *
- * 当前云服务尚未开通：`getRsiCloudState()` 固定返回未启用，镜像/加载函数都是
- * 无副作用的空实现，不会发出任何网络请求。
+ * 云服务已为应用「RSI 审计台」（wbapp_2yEToPqCnHoGkcmmU1ra6a）开通：
+ * - 数据表 `rsi_audit_events`：公开只读（RLS SELECT policy），无 update / delete；
+ * - 写入只允许通过带校验的 SECURITY DEFINER 追加函数 `rsi_append_audit_event`
+ *   （幂等，按 event_key 去重；不向 anon 授予表写权限）。
  *
- * 开通后接入步骤（未来工作，勿在本分支引入未安装依赖）：
- * 1. 在服务端/构建期注入 WorkBuddy `publicConfig`（endpoint / publishableKey /
- *    oauthRelayBaseUrl），初始化 `@tencent-ai/workbuddy-cloud-sdk` 的
- *    `createWorkBuddyCloud(publicConfig)` 客户端；
- * 2. 在 `mirrorAuditEvents` 中把本地 `/v1/rsi/audit` 拉到的审计事件批量 upsert
- *    到云表 `rsi_audit_events`（按 `id` 幂等去重）；
- * 3. 在 `loadCloudAudit` 中按 `seq` 倒序/升序读取云表，补齐本地事件；
- * 4. 把 `getRsiCloudState()` 改为根据客户端是否可用返回 `{ enabled: true, reason: '' }`。
- *
- * 约束：本文件目前不得 import 任何未安装的包，保持 `vite build` 可通过。
+ * SDK 以官方 IIFE 构建随应用静态托管（本环境 npm/pnpm install 不可达，CDN 也被网络拦截）：
+ *   /vendor/workbuddy-cloud-sdk.global.js（来源 npm registry 的
+ *   @tencent-ai/workbuddy-cloud-sdk@dev 包内 lib/index.global.js，含 LICENSE）
+ * 全局对象是 `WorkBuddyCloud`（不是裸的 `createWorkBuddyCloud`）。
  */
 import type { RsiAuditEvent } from './api';
+
+/** 来自 workbuddy_cloud_service activate 返回的 publicConfig（可公开的应用侧配置）。 */
+const PUBLIC_CONFIG = {
+  endpoint: 'https://rsi-audit-console.app.workbuddy.host',
+  oauthRelayBaseUrl: 'https://www.workbuddy.cn/v2/as/genie-baas/oauth',
+  publishableKey: 'wbpk_2yEToPqCnHoGkcmmU1ra6a_cfCyqhpK8GFcUk7EQXT2UqRiCcGZ6dSv',
+} as const;
+
+const AUDIT_TABLE = 'rsi_audit_events';
+const APPEND_RPC = 'rsi_append_audit_event';
+const CLOUD_AUDIT_LIMIT = 200;
+
+// ---------------------------------------------------------------------------
+// Minimal structural types for the CDN SDK global (no npm types available).
+// ---------------------------------------------------------------------------
+
+interface CloudError {
+  message?: string;
+  code?: string;
+  details?: string;
+  hint?: string;
+}
+
+interface CloudResult<T = unknown> {
+  data: T | null;
+  error: CloudError | null;
+}
+
+interface CloudQuery<T = unknown> extends PromiseLike<CloudResult<T>> {
+  select(columns?: string, options?: { count?: 'exact' | 'planned' | 'estimated'; head?: boolean }): CloudQuery<T>;
+  order(column: string, options?: { ascending?: boolean }): CloudQuery<T>;
+  limit(count: number): CloudQuery<T>;
+  eq(column: string, value: unknown): CloudQuery<T>;
+}
+
+interface CloudDatabaseModule {
+  from(table: string): CloudQuery;
+  rpc(fn: string, args?: Record<string, unknown>): CloudQuery;
+}
+
+interface CloudClient {
+  database: CloudDatabaseModule;
+}
+
+interface WorkBuddyCloudGlobal {
+  createWorkBuddyCloud(config: {
+    endpoint: string;
+    oauthRelayBaseUrl?: string;
+    publishableKey: string;
+  }): CloudClient;
+}
+
+declare global {
+  interface Window {
+    WorkBuddyCloud?: WorkBuddyCloudGlobal;
+  }
+}
 
 export interface RsiCloudState {
   enabled: boolean;
   reason: string;
 }
 
-/** 云数据库当前状态；未开通时 `enabled: false` 并给出可展示的原因。 */
-export function getRsiCloudState(): RsiCloudState {
-  return { enabled: false, reason: '云服务未开通（WorkBuddy 云数据库待确认开通）' };
+interface CloudAuditRow {
+  event_id: string;
+  seq: number | string;
+  kind: string;
+  action: string;
+  status: string;
+  summary: string;
+  details?: Record<string, unknown> | null;
+  occurred_at: string;
 }
 
+let cachedClient: CloudClient | null | undefined;
+
+function getCloudClient(): CloudClient | null {
+  if (cachedClient !== undefined) return cachedClient;
+  try {
+    const factory = typeof window !== 'undefined' ? window.WorkBuddyCloud : undefined;
+    if (!factory) {
+      cachedClient = null;
+      return cachedClient;
+    }
+    cachedClient = factory.createWorkBuddyCloud({
+      endpoint: PUBLIC_CONFIG.endpoint,
+      oauthRelayBaseUrl: PUBLIC_CONFIG.oauthRelayBaseUrl,
+      publishableKey: PUBLIC_CONFIG.publishableKey,
+    });
+  } catch {
+    cachedClient = null;
+  }
+  return cachedClient;
+}
+
+/** 云数据库当前状态：SDK 全局可用即启用，否则给出可展示的原因。 */
+export function getRsiCloudState(): RsiCloudState {
+  if (getCloudClient()) {
+    return { enabled: true, reason: `已连接 WorkBuddy 云数据库（${AUDIT_TABLE}）` };
+  }
+  return { enabled: false, reason: '云 SDK 未加载（vendor 脚本不可用），仅本地审计可用' };
+}
+
+/** 云端幂等键：同一次进程的同一事件 `at` 与 `id` 稳定，重启后 `evt-N` 重号也不会撞键。 */
+function eventKey(event: RsiAuditEvent): string {
+  return `${event.at}|${event.id}`;
+}
+
+const mirroredKeys = new Set<string>();
+
 /**
- * 把本地审计事件镜像到云表。
- * 未启用时直接返回 `{ mirrored: 0 }`，不发任何请求；
- * 启用后（未来实现）批量写入 `rsi_audit_events` 并返回实际写入条数。
+ * 把本地审计事件镜像到云表（逐条调用 `rsi_append_audit_event`，幂等）。
+ * 本页已成功镜像过的事件会跳过，避免重复请求。
  */
 export async function mirrorAuditEvents(events: RsiAuditEvent[]): Promise<{ mirrored: number; error?: string }> {
-  if (!getRsiCloudState().enabled) return { mirrored: 0 };
-  // TODO(cloud): 使用 createWorkBuddyCloud(publicConfig) 批量 upsert 到 rsi_audit_events。
-  return { mirrored: events.length };
+  const client = getCloudClient();
+  if (!client) return { mirrored: 0 };
+  const pending = events.filter((event) => !mirroredKeys.has(eventKey(event)));
+  if (pending.length === 0) return { mirrored: 0 };
+
+  let mirrored = 0;
+  let firstError: string | undefined;
+  for (const event of pending) {
+    try {
+      const { data, error } = await client.database.rpc(APPEND_RPC, {
+        p_event_key: eventKey(event),
+        p_event_id: event.id,
+        p_seq: event.seq,
+        p_kind: event.kind,
+        p_action: event.action,
+        p_status: event.status,
+        p_summary: event.summary,
+        p_details: event.details ?? null,
+        p_occurred_at: event.at,
+      });
+      if (error) {
+        firstError ??= error.message ?? error.code ?? 'cloud rpc failed';
+        continue;
+      }
+      mirroredKeys.add(eventKey(event));
+      if (data === true) mirrored += 1;
+    } catch (error) {
+      firstError ??= error instanceof Error ? error.message : String(error);
+    }
+  }
+  return firstError ? { mirrored, error: firstError } : { mirrored };
 }
 
-/**
- * 从云表读取审计事件。
- * 未启用时返回空数组，不发起请求。
- */
-export async function loadCloudAudit(_limit: number): Promise<RsiAuditEvent[]> {
-  if (!getRsiCloudState().enabled) return [];
-  // TODO(cloud): 从 rsi_audit_events 按 seq 升序读取最近 limit 条。
-  return [];
+function rowToAuditEvent(row: CloudAuditRow): RsiAuditEvent {
+  const event: RsiAuditEvent = {
+    seq: Number(row.seq),
+    id: row.event_id,
+    at: row.occurred_at,
+    kind: row.kind,
+    action: row.action,
+    status: row.status,
+    summary: row.summary,
+  };
+  return row.details ? { ...event, details: row.details } : event;
+}
+
+/** 从云表读取最近 `limit` 条审计事件（按时间升序返回），并带回错误信息。 */
+export async function loadCloudAuditWithStatus(
+  limit = CLOUD_AUDIT_LIMIT,
+): Promise<{ events: RsiAuditEvent[]; error?: string }> {
+  const client = getCloudClient();
+  if (!client) return { events: [], error: '云 SDK 未加载（vendor 脚本不可用）' };
+  try {
+    const { data, error } = await client.database
+      .from(AUDIT_TABLE)
+      .select('event_id, seq, kind, action, status, summary, details, occurred_at')
+      .order('occurred_at', { ascending: false })
+      .limit(Math.max(1, Math.min(limit, 500)));
+    if (error) return { events: [], error: error.message ?? error.code ?? 'cloud query failed' };
+    const rows = Array.isArray(data) ? (data as CloudAuditRow[]) : [];
+    return { events: rows.map(rowToAuditEvent).reverse() };
+  } catch (error) {
+    return { events: [], error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+/** 从云表读取最近 `limit` 条审计事件（失败时返回空数组）。 */
+export async function loadCloudAudit(limit = CLOUD_AUDIT_LIMIT): Promise<RsiAuditEvent[]> {
+  const { events } = await loadCloudAuditWithStatus(limit);
+  return events;
 }
